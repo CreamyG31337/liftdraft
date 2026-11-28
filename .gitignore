@@ -1,0 +1,6 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+*-out/
+examples/synthetic/sheet/
+examples/synthetic/*.toml.bak

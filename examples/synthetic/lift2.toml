@@ -1,0 +1,294 @@
+# liftdraft spec for the synthetic sheet S-201 (lift 2 slab, pours P1 and P2).
+# Written from the labelled sheet (`python -m liftdraft dims S-201-lift2.pdf`); every number cites its D-id.
+# Plan: mm in the drawing's grid frame. Elevations: m.
+#
+# Run:  python -m liftdraft check examples/synthetic/lift2.toml
+
+name = "S-201 lift2"
+
+[sheet]
+file = "S-201-lift2.pdf"
+page = 1
+scale = "1:50"
+# approximate PDF points of two grid intersections; liftdraft snaps them to the drawn grid lines
+register = [
+  { pdf = [191, 561], at = ["@A", "@1"] },
+  { pdf = [899, 277], at = ["@C", "@2"] },
+]
+
+[site]
+origin = { at = ["@A", "@1"], N = 1000.000, E = 2000.000 }   # D048, D049
+bearing_deg = 0
+
+[vars]
+joint = 12.5          # D006 / D040 expansion joint
+
+[grids.x]
+A = 0
+B = "@A+6000"         # D034
+C = "@B+6500"         # D035
+
+[grids.y]
+1 = 0
+2 = "@1+5000"         # D019
+
+# ------------------------------------------------------------------ pours (built from grids + edge offsets)
+[[pour]]
+name = "P1"
+outline = [
+  { n = "sw", x = "@A-300", y = "@1-300" },     # D033, D032
+  { n = "se", x = "@B",     y = "@1-300" },     # joint is on grid B; P1 stops at B
+  { n = "ne", x = "@B",     y = "@2+300" },     # D007
+  { n = "nw", x = "@A-300", y = "@2+300" },
+]
+toc = { fit = "elev" }
+
+[[pour]]
+name = "P2"
+outline = [
+  { n = "sw", x = "@B+$joint", y = "@1-300" },
+  { n = "se", x = "@C+300",    y = "@1-300" },  # D036
+  { n = "ne", x = "@C+300",    y = "@2+300" },
+  { n = "nw", x = "@B+$joint", y = "@2+300" },
+]
+toc = { fit = "elev" }
+
+[[joint]]
+between = ["P1", "P2"]
+width = "$joint"
+sheet = ["D006", "D040"]
+
+# ------------------------------------------------------------------ embeds
+[[embed]]
+name = "AB"
+kind = "anchor"
+at = ["@A+1500", "@1+1200"]                    # D025, D026
+pattern = { nx = 2, ny = 2, dx = 300, dy = 300 } # D020, D022
+dia = 25                                         # D023
+proj = 75                                        # D024
+min_edge = 150
+
+[[embed]]
+name = "SLV"
+kind = "sleeve"
+at = ["@B+2000", "@2-1000"]                    # D013, D014
+dia = 150                                        # D015
+
+[[given]]
+embed = "AB"
+attr = "dia"
+value = 25
+sheet = "D023"
+
+[[given]]
+embed = "AB"
+attr = "proj"
+value = 75
+sheet = "D024"
+
+[[given]]
+embed = "SLV"
+attr = "dia"
+value = 150
+sheet = "D015"
+
+# ------------------------------------------------------------------ every dimension on the sheet
+# bottom chain + overall
+[[dim]]
+sheet = "D033"
+value = 300
+a = "P1.sw"
+b = "grid:A"
+
+[[dim]]
+sheet = "D034"
+value = 6000
+a = "grid:A"
+b = "grid:B"
+
+[[dim]]
+sheet = "D035"
+value = 6500
+a = "grid:B"
+b = "grid:C"
+
+[[dim]]
+sheet = "D036"
+value = 300
+a = "grid:C"
+b = "P2.se"
+
+[[dim]]
+sheet = "D038"
+value = 13100
+a = "P1.sw"
+b = "P2.se"
+axis = "x"
+
+# top chain: pour widths
+[[dim]]
+sheet = "D004"
+value = 6300
+a = "P1.sw"
+b = "P1.se"
+axis = "x"
+
+[[dim]]
+sheet = "D005"
+value = 6800
+a = "P2.sw"
+b = "P2.se"
+axis = "x"
+
+# left chain + overall
+[[dim]]
+sheet = "D032"
+value = 300
+a = "P1.sw"
+b = "grid:1"
+
+[[dim]]
+sheet = "D019"
+value = 5000
+a = "grid:1"
+b = "grid:2"
+
+[[dim]]
+sheet = "D007"
+value = 300
+a = "grid:2"
+b = "P1.nw"
+
+[[dim]]
+sheet = "D018"
+value = 5600
+a = "P1.sw"
+b = "P1.nw"
+axis = "y"
+
+# anchor bolts
+[[dim]]
+sheet = "D025"
+value = 1500
+a = "grid:A"
+b = "AB-1"
+
+[[dim]]
+sheet = "D020"
+value = 300
+a = "AB-1"
+b = "AB-2"
+axis = "x"
+
+[[dim]]
+sheet = "D026"
+value = 1200
+a = "grid:1"
+b = "AB-1"
+
+[[dim]]
+sheet = "D022"
+value = 300
+a = "AB-1"
+b = "AB-3"
+axis = "y"
+
+# sleeve
+[[dim]]
+sheet = "D013"
+value = 2000
+a = "grid:B"
+b = "SLV"
+
+[[dim]]
+sheet = "D014"
+value = 1000
+a = "grid:2"
+b = "SLV"
+
+# ------------------------------------------------------------------ top of concrete
+[[elev]]
+sheet = "D028"
+value = 181.250
+at = "P1.sw"
+
+[[elev]]
+sheet = "D029"
+value = 181.250
+at = "P1.se"
+
+[[elev]]
+sheet = "D010"
+value = 181.250
+at = "P1.ne"
+
+[[elev]]
+sheet = "D009"
+value = 181.250
+at = "P1.nw"
+
+[[elev]]
+sheet = "D030"
+value = 181.250
+at = "P2.sw"
+
+[[elev]]
+sheet = "D031"
+value = 181.182
+at = "P2.se"
+
+[[elev]]
+sheet = "D012"
+value = 181.128
+at = "P2.ne"
+
+[[elev]]
+sheet = "D011"
+value = 181.250
+at = "P2.nw"
+
+[[grade]]
+pour = "P2"
+axis = "x"
+value = -1.0          # falls toward +x (arrow points east)
+sheet = "D021"
+
+[[grade]]
+pour = "P2"
+axis = "y"
+value = 0.0
+note = "assumption: the sheet shows a fall to the east only, no cross-fall"
+
+# ------------------------------------------------------------------ site coordinates printed on the sheet
+[[tie]]
+at = ["@A", "@1"]
+N = 1000.000
+E = 2000.000
+sheet = ["D048", "D049"]
+
+[[tie]]
+at = ["@C", "@2"]
+N = 1005.000
+E = 2012.500
+sheet = ["D002", "D003"]
+
+# ------------------------------------------------------------------ numbers that aren't dimensions
+[[ignore]]
+sheet = ["D001", "D047"]
+reason = "grid names in the coordinate labels"
+
+[[ignore]]
+sheet = ["D008", "D027"]
+reason = "grid bubbles"
+
+[[ignore]]
+sheet = ["D016", "D017", "D042", "D043"]
+reason = "pour names"
+
+[[ignore]]
+sheet = ["D037", "D039"]
+reason = "note numbers"
+
+[[ignore]]
+sheet = ["D041", "D044-D046"]
+reason = "title block (lift number, scale, drawing number, revision)"

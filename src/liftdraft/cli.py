@@ -1,0 +1,143 @@
+"""liftdraft command line.
+
+    python -m liftdraft dims    lift.pdf [--page 1] [--out folder]      number every dimension on the sheet
+    python -m liftdraft snap    lift.pdf X Y [--page 1]                 nearest grid intersection (PDF points)
+    python -m liftdraft check   lift.toml [--out folder]                build + check + highlighted sheet
+    python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z]          two drafters, vertex by vertex
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import checks, compare as cmp, outputs, sheet as sh
+from .expr import SpecError
+from .spec import load
+
+
+def cmd_dims(a) -> int:
+    out = Path(a.out or Path(a.pdf).with_suffix("").as_posix() + "-liftdraft")
+    js, png, nums = sh.write_numbers(a.pdf, a.page, out)
+    kinds = {}
+    for n in nums:
+        kinds[n.kind] = kinds.get(n.kind, 0) + 1
+    print(f"{len(nums)} numbers on page {a.page}: " + ", ".join(f"{v} {k}" for k, v in kinds.items()))
+    print(f"labelled sheet: {png}\ntable: {js.with_suffix('.md')}\njson: {js}")
+    if not nums:
+        print("No text layer: this looks like a scan. Cite dimensions by description instead (see README).")
+    return 0
+
+
+def cmd_snap(a) -> int:
+    p = sh.snap(a.pdf, a.page, (a.x, a.y), radius=a.radius)
+    print("no intersection of long lines nearby" if p is None else f"{p[0]:.3f} {p[1]:.3f}")
+    return 0 if p else 1
+
+
+def cmd_check(a) -> int:
+    try:
+        lift = load(a.spec)
+    except (SpecError, KeyError) as e:
+        print(f"spec problem: {e}", file=sys.stderr)
+        return 2
+    out = Path(a.out) if a.out else lift.path.parent / f"{lift.path.stem}-out"
+    out.mkdir(parents=True, exist_ok=True)
+    nums = sh.numbers(lift.sheet.file, lift.sheet.page) if lift.sheet.file else []
+    results = checks.run(lift, {n.id: n.value for n in nums} if lift.sheet.file else None)
+    reg, reg_res = outputs.registration(lift)
+    results += reg_res
+    if reg is not None:
+        results += outputs.overlay_fit(lift, reg)
+
+    files = {}
+    files["DXF (site coords)"] = outputs.write_dxf(lift, out / f"{lift.name}.dxf")
+    files["stake points P,N,E,Z,Code"] = outputs.write_csv(lift, out / f"{lift.name}-points.csv")
+    try:
+        files["plan PNG of the DXF"] = outputs.render_dxf(files["DXF (site coords)"], out / f"{lift.name}-plan.png")
+    except Exception as e:  # rendering is a convenience; never block the check on it
+        print(f"(plan render skipped: {e})", file=sys.stderr)
+    if lift.sheet.file:
+        files["highlighted sheet"] = outputs.write_check_pdf(lift, results, nums, reg, out / f"{lift.name}-check.pdf")
+        try:
+            import pymupdf
+
+            pymupdf.open(files["highlighted sheet"])[0].get_pixmap(dpi=150).save(out / f"{lift.name}-check.png")
+            files["highlighted sheet PNG"] = out / f"{lift.name}-check.png"
+        except Exception:
+            pass
+    rep = outputs.write_report(lift, results, out / f"{lift.name}-report.md", files)
+
+    counts = {}
+    for r in results:
+        counts[r.status] = counts.get(r.status, 0) + 1
+    print("  ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    for r in results:
+        if r.status in checks.FAILING or r.status in ("QUERY", "WARN"):
+            d = r.delta
+            print(f"  {r.status:9} {','.join(r.sheet):10} {r.what}"
+                  + (f"  sheet {outputs._fmt(r.expected, r.unit)} drafted {outputs._fmt(r.measured, r.unit)}"
+                     if r.expected is not None or r.measured is not None else "")
+                  + (f"  diff {outputs._fmt(d, r.unit)} {r.unit}" if d is not None else "")
+                  + (f"  -- {r.note}" if r.note else ""))
+    print(f"report: {rep}")
+    return 1 if any(r.status in checks.FAILING for r in results) else 0
+
+
+def cmd_compare(a) -> int:
+    va = cmp.read_vertices(a.a, a.layer)
+    vb = cmp.read_vertices(a.b, a.layer)
+    tol = a.tol_mm / 1000
+    pairs = cmp.compare(va, vb, tol=tol, ztol=(a.ztol_mm / 1000) if a.z else None, search=a.search)
+    out = Path(a.out) if a.out else Path(a.a).with_name(Path(a.a).stem + "-vs-" + Path(a.b).stem)
+    out.mkdir(parents=True, exist_ok=True)
+    counts = cmp.write(pairs, out / "compare.csv", out / "compare-markers.dxf", tol)
+    print(f"{len(va)} vertices in A, {len(vb)} in B: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    offs = sorted((p for p in pairs if p.status != "MATCH"), key=lambda p: -(p.dxy or 0))
+    for p in offs[:20]:
+        v = p.a or p.b
+        if p.status == "OFF":
+            print(f"  OFF     {p.dxy * 1000:7.1f} mm  dz {p.dz * 1000:6.1f} mm  at E {v.x:.3f} N {v.y:.3f}  ({v.src})")
+        else:
+            other = "B" if p.status == "ONLY_A" else "A"
+            print(f"  {p.status}  at E {v.x:.3f} N {v.y:.3f}  ({v.src}); nearest in {other} "
+                  f"{p.dxy * 1000:.1f} mm away")
+    print(f"details: {out / 'compare.csv'}  markers: {out / 'compare-markers.dxf'}")
+    return 0 if counts.get("OFF", 0) + counts.get("ONLY_A", 0) + counts.get("ONLY_B", 0) == 0 else 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="liftdraft", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("dims", help="number every dimension/elevation on a sheet")
+    p.add_argument("pdf")
+    p.add_argument("--page", type=int, default=1)
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_dims)
+    p = sub.add_parser("snap", help="nearest grid-line intersection to an approximate PDF point")
+    p.add_argument("pdf")
+    p.add_argument("x", type=float)
+    p.add_argument("y", type=float)
+    p.add_argument("--page", type=int, default=1)
+    p.add_argument("--radius", type=float, default=15.0)
+    p.set_defaults(fn=cmd_snap)
+    p = sub.add_parser("check", help="build the lift from a spec and check it against the sheet")
+    p.add_argument("spec")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("compare", help="vertex-by-vertex comparison of two DXF/CSV files")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--tol-mm", type=float, default=1.0)
+    p.add_argument("--z", action="store_true", help="also compare elevations")
+    p.add_argument("--ztol-mm", type=float, default=1.0)
+    p.add_argument("--search", type=float, default=0.5, help="max pairing distance, metres (default 0.5)")
+    p.add_argument("--layer", action="append", help="only these layers (repeatable)")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_compare)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
