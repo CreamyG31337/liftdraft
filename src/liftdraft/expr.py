@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import operator
 import re
 from typing import Callable
@@ -18,6 +19,13 @@ _OPS = {
     ast.Div: operator.truediv,
     ast.USub: operator.neg,
     ast.UAdd: operator.pos,
+}
+_FUNCS = {
+    "sin": lambda d: math.sin(math.radians(d)),
+    "cos": lambda d: math.cos(math.radians(d)),
+    "tan": lambda d: math.tan(math.radians(d)),
+    "sqrt": math.sqrt,
+    "abs": abs,
 }
 _REF = re.compile(r"@([A-Za-z0-9_']+(?:\.[0-9]+)?)|\$([A-Za-z_][A-Za-z0-9_]*)")
 
@@ -57,6 +65,8 @@ def evaluate(expr, grid: Callable[[str], float], var: Callable[[str], float]) ->
             return _OPS[type(n.op)](ev(n.operand))
         if isinstance(n, ast.Name) and n.id in names:
             return names[n.id]
-        raise SpecError(f"can't read expression {expr!r} (only numbers, + - * / ( ), @grid, $var)")
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUNCS and len(n.args) == 1:
+            return float(_FUNCS[n.func.id](ev(n.args[0])))
+        raise SpecError(f"can't read expression {expr!r} (only numbers, + - * / ( ), sin/cos/tan/sqrt/abs, @grid, $var)")
 
     return ev(tree)

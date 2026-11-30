@@ -85,15 +85,17 @@ def cmd_check(a) -> int:
 
 
 def cmd_compare(a) -> int:
-    va = cmp.read_vertices(a.a, a.layer)
-    vb = cmp.read_vertices(a.b, a.layer)
+    va = cmp.read_vertices(a.a, a.layer_a or a.layer, a.exclude_layer)
+    vb = cmp.read_vertices(a.b, a.layer_b or a.layer, a.exclude_layer)
     tol = a.tol_mm / 1000
     pairs = cmp.compare(va, vb, tol=tol, ztol=(a.ztol_mm / 1000) if a.z else None, search=a.search)
     out = Path(a.out) if a.out else Path(a.a).with_name(Path(a.a).stem + "-vs-" + Path(a.b).stem)
     out.mkdir(parents=True, exist_ok=True)
     counts = cmp.write(pairs, out / "compare.csv", out / "compare-markers.dxf", tol)
     print(f"{len(va)} vertices in A, {len(vb)} in B: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
-    offs = sorted((p for p in pairs if p.status != "MATCH"), key=lambda p: -(p.dxy or 0))
+    rank = {"OFF": 0, "ONLY_A": 1, "ONLY_B": 2}
+    offs = sorted((p for p in pairs if p.status != "MATCH"),
+                  key=lambda p: (rank.get(p.status, 9), -(p.dxy or 0), -abs(p.dz or 0)))
     for p in offs[:20]:
         v = p.a or p.b
         if p.status == "OFF":
@@ -132,7 +134,10 @@ def main(argv=None) -> int:
     p.add_argument("--z", action="store_true", help="also compare elevations")
     p.add_argument("--ztol-mm", type=float, default=1.0)
     p.add_argument("--search", type=float, default=0.5, help="max pairing distance, metres (default 0.5)")
-    p.add_argument("--layer", action="append", help="only these layers (repeatable)")
+    p.add_argument("--layer", action="append", help="only these layers in both files (repeatable)")
+    p.add_argument("--layer-a", action="append", help="only these layers in file A (repeatable)")
+    p.add_argument("--layer-b", action="append", help="only these layers in file B (repeatable)")
+    p.add_argument("--exclude-layer", action="append", help="skip these layers (repeatable)")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_compare)
     a = ap.parse_args(argv)

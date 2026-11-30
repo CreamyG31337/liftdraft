@@ -60,16 +60,17 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
 
     # ---- dimensions (the highlighter)
     for d in lift.dims:
+        scale = 1000.0 if d.unit == "m" else 1.0
         try:
             if d.axis == "aligned":
                 m = math.hypot(_coord(d.b, "x") - _coord(d.a, "x"), _coord(d.b, "y") - _coord(d.a, "y"))
             else:
                 m = abs(_coord(d.b, d.axis) - _coord(d.a, d.axis))
         except ValueError as e:
-            out.append(Result("dim", "ERROR", f"{d.a.label} to {d.b.label}", d.value, None, "mm", d.sheet, str(e)))
+            out.append(Result("dim", "ERROR", f"{d.a.label} to {d.b.label}", d.value / scale, None, d.unit, d.sheet, str(e)))
             continue
         out.append(Result("dim", _status(abs(m - d.value) <= d.tol, d.query), f"{d.a.label} to {d.b.label} ({d.axis})",
-                          d.value, m, "mm", d.sheet, d.query or d.note))
+                          d.value / scale, m / scale, d.unit, d.sheet, d.query or d.note))
 
     # ---- elevations
     for i, e in enumerate(lift.elevs):
@@ -121,9 +122,10 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
 
     # ---- numbers used directly as inputs
     for g in lift.givens:
+        gscale = 1000.0 if g.unit == "m" else 1.0
         members = [e for e in lift.embeds if e.name == g.embed or e.group == g.embed]
         if not members:
-            out.append(Result("given", "ERROR", f"no embed {g.embed}", g.value, None, "mm", g.sheet))
+            out.append(Result("given", "ERROR", f"no embed {g.embed}", g.value / gscale, None, g.unit, g.sheet))
             continue
         vals = []
         for e in members:
@@ -134,7 +136,8 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
                 vals.append(None if z is None or p is None or p.toc is None else (z - p.toc.z(e.x, e.y)) * 1000)
         m = vals[0] if vals and all(v is not None and abs(v - vals[0]) < 1e-6 for v in vals) else None
         out.append(Result("given", _status(m is not None and abs(m - g.value) <= 0.5, g.query),
-                          f"{g.attr} of {g.embed}", g.value, m, "mm", g.sheet, g.query))
+                          f"{g.attr} of {g.embed}", g.value / gscale, None if m is None else m / gscale, g.unit,
+                          g.sheet, g.query))
 
     # ---- ties to site coordinates
     for t in lift.ties:
@@ -158,13 +161,14 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
             continue
         gap = A.distance(B)
         if j:
+            jscale = 1000.0 if j.unit == "m" else 1.0
             facing = _facing_gaps(A, B, j.width + lift.near_gap)
             bad = [g for g in facing if abs(g - j.width) > 0.5]
             ok = abs(gap - j.width) <= 0.5 and not bad
             note = "" if ok else (f"gap varies {min(facing):.1f} to {max(facing):.1f} mm along the joint" if bad
                                   else "")
-            out.append(Result("joint", "OK" if ok else "ERROR", f"joint {p.name} | {q.name}", j.width, gap, "mm",
-                              j.sheet, note))
+            out.append(Result("joint", "OK" if ok else "ERROR", f"joint {p.name} | {q.name}",
+                              j.width / jscale, gap / jscale, j.unit, j.sheet, note))
         elif gap < lift.near_gap:
             out.append(Result("gap", "ERROR", f"{p.name} and {q.name} are {gap:.1f} mm apart", None, gap, "mm", [],
                               "no [[joint]] declared here: a missed expansion joint, or a drafting error"))
@@ -182,7 +186,7 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
             out.append(Result("embed", "ERROR", f"{e.name} is not inside {'pour ' + e.pour if e.pour else 'any pour'}",
                               note="in a joint or outside the concrete"))
             continue
-        clear = p.polygon.exterior.distance(pt) - e.dia / 2
+        clear = p.polygon.boundary.distance(pt) - e.dia / 2
         if e.min_edge and clear < e.min_edge - 0.5:
             out.append(Result("embed", "ERROR", f"{e.name} edge distance", e.min_edge, clear, "mm", [],
                               "closer to the edge than allowed"))
@@ -244,13 +248,16 @@ def sheet_status(results: list[Result]) -> dict[str, str]:
 
 
 def _facing_gaps(A, B, reach: float) -> list[float]:
-    """Distances from each vertex of A to B (and B to A) that are within reach: the joint's width along its length."""
+    """Distances along edges of A to B (and B to A) within reach: catches tapered joints without corner sqrt(2) false alarms."""
     out = []
     for P, Q in ((A, B), (B, A)):
-        for x, y in list(P.exterior.coords)[:-1]:
-            d = Q.distance(Point(x, y))
-            if d <= reach:
-                out.append(d)
+        for ring in (P.exterior, *P.interiors):
+            coords = list(ring.coords)
+            for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+                for t in (0.25, 0.5, 0.75):
+                    d = Q.distance(Point(x1 + t * (x2 - x1), y1 + t * (y2 - y1)))
+                    if d <= reach:
+                        out.append(d)
     return out
 
 

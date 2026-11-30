@@ -37,6 +37,12 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
             z = p.toc.z(x, y) if p.toc else None
             rows.append((n, N, E, z, f"{p.name}.{vn} TOC"))
             n += 1
+        for h in p.holes:
+            for vn, x, y in h:
+                N, E = lift.site.to_site(x, y)
+                z = p.toc.z(x, y) if p.toc else None
+                rows.append((n, N, E, z, f"{p.name}.{vn} TOC"))
+                n += 1
     for e in lift.embeds:
         N, E = lift.site.to_site(e.x, e.y)
         z = embed_z(lift, e)
@@ -71,6 +77,9 @@ def write_dxf(lift: Lift, path: Path) -> Path:
     for p in lift.pours:
         pts = [(*EN(x, y), p.toc.z(x, y) if p.toc else zmin) for _, x, y in p.vertices]
         msp.add_polyline3d(pts, close=True, dxfattribs={"layer": "LD-POUR"})
+        for h in p.holes:
+            hpts = [(*EN(x, y), p.toc.z(x, y) if p.toc else zmin) for _, x, y in h]
+            msp.add_polyline3d(hpts, close=True, dxfattribs={"layer": "LD-POUR"})
         c = p.polygon.centroid
         msp.add_text(p.name, height=0.25, dxfattribs={"layer": "LD-TEXT"}).set_placement((*EN(c.x, c.y), zmin))
     for e in lift.embeds:

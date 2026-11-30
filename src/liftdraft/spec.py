@@ -46,15 +46,23 @@ class Pour:
     toc_spec: object = None
     toc: Plane | None = None
     note: str = ""
+    holes: list[list[tuple[str, float, float]]] = field(default_factory=list)
 
     @property
     def polygon(self) -> Polygon:
-        return Polygon([(x, y) for _, x, y in self.vertices])
+        return Polygon(
+            [(x, y) for _, x, y in self.vertices],
+            [[(x, y) for _, x, y in h] for h in self.holes],
+        )
 
     def vertex(self, name: str) -> tuple[float, float]:
         for n, x, y in self.vertices:
             if n == name:
                 return x, y
+        for h in self.holes:
+            for n, x, y in h:
+                if n == name:
+                    return x, y
         raise SpecError(f"pour {self.name} has no vertex {name!r} (has {', '.join(n for n, _, _ in self.vertices)})")
 
 
@@ -78,6 +86,7 @@ class Joint:
     b: str
     width: float
     sheet: list[str] = field(default_factory=list)
+    unit: str = "mm"
 
 
 @dataclass
@@ -99,6 +108,7 @@ class DimCheck:
     tol: float
     query: str = ""
     note: str = ""
+    unit: str = "mm"
 
 
 @dataclass
@@ -133,6 +143,7 @@ class GivenCheck:
     value: float
     sheet: list[str]
     query: str = ""
+    unit: str = "mm"
 
 
 @dataclass
@@ -169,6 +180,7 @@ class SheetCfg:
     scale: str = ""
     register: list[tuple[tuple[float, float], tuple[float, float]]] = field(default_factory=list)  # (pdf, local)
     snap: bool = True
+    units: str = "mm"  # "mm" | "m" (plan dimension units printed on the sheet)
 
 
 @dataclass
@@ -299,7 +311,21 @@ def load(path: str | Path) -> Lift:
             verts.append((vn, x, y))
         if len(verts) < 3:
             raise SpecError(f"pour {name}: outline needs at least 3 vertices")
-        pours.append(Pour(name, verts, p.get("toc"), note=p.get("note", "")))
+        holes = []
+        for hi, hraw in enumerate(p.get("holes", [])):
+            hverts = []
+            for j, v in enumerate(hraw):
+                if isinstance(v, dict):
+                    vn = v.get("n") or f"h{hi}_{j}"
+                    x, y = _xy(ctx, v, f"pour {name} hole {hi} vertex {vn}")
+                else:
+                    vn = f"h{hi}_{j}"
+                    x, y = _xy(ctx, v, f"pour {name} hole {hi} vertex {j}")
+                hverts.append((vn, x, y))
+            if len(hverts) < 3:
+                raise SpecError(f"pour {name} hole {hi}: needs at least 3 vertices")
+            holes.append(hverts)
+        pours.append(Pour(name, verts, p.get("toc"), note=p.get("note", ""), holes=holes))
 
     embeds: list[Embed] = []
     for i, e in enumerate(raw.get("embed", [])):
@@ -326,10 +352,24 @@ def load(path: str | Path) -> Lift:
         else:
             embeds.append(Embed(name, x=x, y=y, **kw))
 
-    joints = [
-        Joint(j["between"][0], j["between"][1], ctx.ev(j["width"], "joint width"), _ids(j.get("sheet")))
-        for j in raw.get("joint", [])
-    ]
+    sh = raw.get("sheet", {})
+    sheet_units = str(sh.get("units", "mm")).strip().lower()
+    if sheet_units not in ("mm", "m"):
+        raise SpecError(f"sheet.units: expected 'mm' or 'm', got {sheet_units!r}")
+
+    def _unit_scale(u: str, where: str) -> tuple[str, float]:
+        u = str(u).strip().lower()
+        if u == "mm":
+            return "mm", 1.0
+        if u == "m":
+            return "m", 1000.0
+        raise SpecError(f"{where}: expected unit 'mm' or 'm', got {u!r}")
+
+    joints = []
+    for j in raw.get("joint", []):
+        ju, jscale = _unit_scale(j.get("unit", sheet_units), "joint unit")
+        joints.append(Joint(j["between"][0], j["between"][1], ctx.ev(j["width"], "joint width") * jscale,
+                            _ids(j.get("sheet")), unit=ju))
 
     tol = raw.get("tolerance", {})
     tol_dim = float(tol.get("dim_mm", 0.5))
@@ -407,10 +447,11 @@ def load(path: str | Path) -> Lift:
                 axis = "y"
             else:
                 raise SpecError(f"{where}: say axis = 'x', 'y' or 'aligned'")
+        du, dscale = _unit_scale(d.get("unit", sheet_units), where + " unit")
         lift.dims.append(
             DimCheck(
-                ctx.ev(d["value"], where), a, b, axis, _ids(d.get("sheet")), float(d.get("tol", tol_dim)),
-                d.get("query", ""), d.get("note", ""),
+                ctx.ev(d["value"], where) * dscale, a, b, axis, _ids(d.get("sheet")), float(d.get("tol", tol_dim)),
+                d.get("query", ""), d.get("note", ""), unit=du,
             )
         )
 
@@ -438,22 +479,29 @@ def load(path: str | Path) -> Lift:
         )
 
     for g in raw.get("given", []):
-        lift.givens.append(GivenCheck(g["embed"], g["attr"], ctx.ev(g["value"], "given value"), _ids(g.get("sheet")),
-                                      g.get("query", "")))
+        gu, gscale = _unit_scale(g.get("unit", "mm"), "given unit")
+        lift.givens.append(GivenCheck(g["embed"], g["attr"], ctx.ev(g["value"], "given value") * gscale,
+                                      _ids(g.get("sheet")), g.get("query", ""), unit=gu))
 
     for ig in raw.get("ignore", []):
         for sid in _ids(ig.get("sheet")):
             lift.ignore[sid] = ig.get("reason", "")
 
-    sh = raw.get("sheet", {})
     if sh:
         f = sh.get("file")
+        reg_pts = []
+        for r in sh.get("register", []):
+            pt = ref(r["at"], "sheet.register")
+            if pt.x is None or pt.y is None:
+                raise SpecError(f"sheet.register: {pt.label} needs both x and y")
+            reg_pts.append((tuple(r["pdf"]), (pt.x, pt.y)))
         lift.sheet = SheetCfg(
             file=(path.parent / f) if f else None,
             page=int(sh.get("page", 1)),
             scale=str(sh.get("scale", "")),
-            register=[(tuple(r["pdf"]), _xy(ctx, r["at"], "sheet.register")) for r in sh.get("register", [])],
+            register=reg_pts,
             snap=bool(sh.get("snap", True)),
+            units=sheet_units,
         )
 
     _build_planes(lift)

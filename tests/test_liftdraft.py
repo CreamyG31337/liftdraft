@@ -245,3 +245,100 @@ def test_compare_two_drafters(synth, tmp_path):
     assert [p.status for p in only] == ["ONLY_A", "ONLY_A"] and all(p.dxy == pytest.approx(0.0125) for p in only)
     assert cmp.compare(va, va)[0].status == "MATCH"
     assert main(["compare", str(a), str(a), "--layer", "LD-POUR", "--out", str(tmp_path / "same")]) == 0
+
+
+def test_sheet_units_metres_and_vertex_register(tmp_path):
+    lift = load(_spec(tmp_path, BASE + """
+[sheet]
+units = "m"
+register = [
+  { pdf = [100, 200], at = "P1.sw" },
+  { pdf = [400, 200], at = "P1.se" },
+]
+[[pour]]
+name = "P1"
+outline = [{n="sw", x="@A", y="@1"}, {n="se", x="@B", y="@1"}, {n="ne", x="@B", y="@2"}, {n="nw", x="@A", y="@2"}]
+toc = 100.0
+[[dim]]
+sheet = "D001"
+value = 6.000
+a = "P1.sw"
+b = "P1.se"
+axis = "x"
+[[dim]]
+sheet = "D002"
+unit = "mm"
+value = 5000
+a = "P1.sw"
+b = "P1.nw"
+axis = "y"
+"""))
+    assert lift.sheet.units == "m"
+    assert lift.sheet.register[0][1] == (0.0, 0.0) and lift.sheet.register[1][1] == (6000.0, 0.0)
+    res = checks.run(lift, {"D001": 6.0, "D002": 5000.0})
+    assert all(r.status == "OK" for r in res)
+    d1 = next(r for r in res if r.sheet == ["D001"])
+    d2 = next(r for r in res if r.sheet == ["D002"])
+    assert d1.unit == "m" and d1.expected == pytest.approx(6.0) and d1.measured == pytest.approx(6.0)
+    assert d2.unit == "mm" and d2.expected == pytest.approx(5000.0)
+
+
+def test_compare_ocs_to_wcs_and_3d_matching(tmp_path):
+    import ezdxf
+
+    # Build a DXF with a tilted CIRCLE (non-Z extrusion) and a 3D wall with top + bottom at the same XY
+    doc_a = ezdxf.new("R2013")
+    msp_a = doc_a.modelspace()
+    msp_a.add_line((2000.0, 1000.0, 105.0), (2006.0, 1000.0, 105.0), dxfattribs={"layer": "WALL"})
+    msp_a.add_circle((2003.0, 1000.0, 105.0), 0.025, dxfattribs={"layer": "DOWEL"})
+    msp_a.add_line((1999.0, 999.0, 105.0), (2007.0, 999.0, 105.0), dxfattribs={"layer": "LD-GRID"})
+    pa = tmp_path / "a.dxf"
+    doc_a.saveas(pa)
+
+    doc_b = ezdxf.new("R2013")
+    msp_b = doc_b.modelspace()
+    # Bottom line first (Z=104.0), then top line (Z=105.0) at identical XY
+    msp_b.add_line((2000.0, 1000.0, 104.0), (2006.0, 1000.0, 104.0), dxfattribs={"layer": "WALL"})
+    msp_b.add_line((2000.0, 1000.0, 105.0), (2006.0, 1000.0, 105.0), dxfattribs={"layer": "WALL"})
+    # Tilted circle whose WCS center is (2003, 1000, 105)
+    c = msp_b.add_circle((0, 0, 0), 0.025, dxfattribs={"layer": "DOWEL", "extrusion": (0.02, -0.01, 1.0)})
+    c.dxf.center = c.ocs().from_wcs((2003.0, 1000.0, 105.0))
+    pb = tmp_path / "b.dxf"
+    doc_b.saveas(pb)
+
+    va = cmp.read_vertices(pa, exclude_layers=["LD-GRID"])
+    vb = cmp.read_vertices(pb)
+    pairs = cmp.compare(va, vb, tol=0.001, ztol=0.001)
+    # All 3 vertices in A (2 top wall corners + 1 dowel) must MATCH their 3D partners in B
+    matched = [p for p in pairs if p.status == "MATCH"]
+    assert len(matched) == 3
+    assert all(p.status == "ONLY_B" for p in pairs if p.status != "MATCH")
+
+
+def test_trig_expr_and_pour_holes_island_joint(tmp_path):
+    lift = load(_spec(tmp_path, BASE + """
+[vars]
+flare = "1000 * tan(45)"
+[[pour]]
+name = "SLAB"
+outline = [["@A", "@1"], ["@B", "@1"], ["@B", "@2"], ["@A", "@2"]]
+holes = [
+  [[1000, 1000], [3000, 1000], [3000, 2000], [1000, 2000]],
+]
+toc = 100.0
+[[pour]]
+name = "ISLAND"
+outline = [[1025, 1025], [2975, 1025], [2975, 1975], [1025, 1975]]
+toc = 100.2
+[[joint]]
+between = ["SLAB", "ISLAND"]
+width = 25
+"""))
+    assert lift.vars["flare"] == pytest.approx(1000.0)
+    res = checks.run(lift)
+    assert all(r.status == "OK" for r in res)
+    dxf = outputs.write_dxf(lift, tmp_path / "island.dxf")
+    vs = cmp.read_vertices(dxf, ["LD-POUR"])
+    assert len(vs) == 12  # 4 outer + 4 hole + 4 island
+
+

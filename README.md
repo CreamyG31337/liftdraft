@@ -50,7 +50,7 @@ It writes a CSV and a marker DXF (red = off, magenta/cyan = only in one file, wi
 python -m liftdraft dims    lift.pdf [--page 1]                number every number on the sheet -> labelled PNG + table
 python -m liftdraft snap    lift.pdf X Y                       nearest grid intersection to a rough PDF point
 python -m liftdraft check   lift.toml [--out folder]           build + check + highlighted sheet; exit 1 while red/amber
-python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--layer L]
+python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--layer L] [--exclude-layer L]
 ```
 
 Try it on the synthetic sheet (made-up coordinates, two planted drawing errors):
@@ -82,7 +82,7 @@ and no `sheet` id, so they are visible in the report.
 
 ```toml
 name = "..."
-[sheet]            file, page, scale = "1:50", register = [{ pdf = [x, y], at = ["@A", "@1"] }, ...], snap = true
+[sheet]            file, page, scale = "1:50", units = "mm"|"m", register = [{ pdf = [x, y], at = "P1.sw"|["@A", "@1"] }, ...], snap = true
 [site]             origin = { at = ["@A", "@1"], N = ..., E = ... }, bearing_deg = (grid bearing of local +y)
 [vars]             joint = 12.5                    -> "$joint" in expressions
 [grids.x] / [grids.y]   A = 0, B = "@A+6000"
