@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 
 from shapely.geometry import Point
 
-from .spec import Lift, Ref, pour_at
+from .spec import Lift, Ref, pour_at, surface_z
+from .expr import SpecError
 
 FAILING = {"MISMATCH", "ERROR", "UNCHECKED"}
 
@@ -62,11 +63,13 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
     for d in lift.dims:
         scale = 1000.0 if d.unit == "m" else 1.0
         try:
-            if d.axis == "aligned":
+            if d.axis == "z":
+                m = abs(surface_z(lift, d.b) - surface_z(lift, d.a)) * 1000.0
+            elif d.axis == "aligned":
                 m = math.hypot(_coord(d.b, "x") - _coord(d.a, "x"), _coord(d.b, "y") - _coord(d.a, "y"))
             else:
                 m = abs(_coord(d.b, d.axis) - _coord(d.a, d.axis))
-        except ValueError as e:
+        except (ValueError, SpecError) as e:
             out.append(Result("dim", "ERROR", f"{d.a.label} to {d.b.label}", d.value / scale, None, d.unit, d.sheet, str(e)))
             continue
         out.append(Result("dim", _status(abs(m - d.value) <= d.tol, d.query), f"{d.a.label} to {d.b.label} ({d.axis})",
@@ -74,42 +77,56 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
 
     # ---- elevations
     for i, e in enumerate(lift.elevs):
-        if e.at.x is None or e.at.y is None:
-            out.append(Result("elev", "ERROR", e.at.label, e.value, None, "m", e.sheet, "elevation needs a point"))
+        if e.of in lift.levels:
+            z = lift.levels[e.of]
+            out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), f"level {e.of}",
+                              e.value, z, "m", e.sheet, e.query))
             continue
+        label = e.at.label if e.at is not None else e.of
         if e.of == "top":
+            if e.at is None or e.at.x is None:
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, "elevation needs a point"))
+                continue
             em = lift.embed(e.embed) if e.embed else None
             z = _embed_z(lift, em) if em else None
             if z is None:
-                out.append(Result("elev", "ERROR", e.at.label, e.value, None, "m", e.sheet, "no top elevation for this"))
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, "no top elevation for this"))
                 continue
+            what = f"top of {label}"
+        elif e.of in ("toc", "bot"):
+            z, err = _surface_at(lift, e)
+            if err:
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, err))
+                continue
+            what = f"U/S at {label}" if e.of == "bot" else f"TOC at {label}"
         else:
-            p = lift.pour(e.pour) if e.pour else pour_at(lift, e.at.x, e.at.y)
-            if p is None or p.toc is None:
-                out.append(Result("elev", "ERROR", e.at.label, e.value, None, "m", e.sheet, "not on a pour with a TOC"))
-                continue
-            z = p.toc.z(e.at.x, e.at.y)
+            out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, f"unknown elevation {e.of!r}"))
+            continue
         note = e.query
         fit = next((f for n, f in lift.plane_fits.items() if f.get("blunder") == i), None)
         if fit is not None and not e.query:
             note = "disagrees with the plane through the other elevations on this pour (likely typo on the sheet)"
-        out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), f"TOC at {e.at.label}" if e.of == "toc"
-                          else f"top of {e.at.label}", e.value, z, "m", e.sheet, note))
+        out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), what, e.value, z, "m", e.sheet, note))
 
-    for name, f in lift.plane_fits.items():
-        p = lift.pour(name)
-        on = [e for e in lift.elevs if e.of == "toc" and not e.query and (e.pour == name or e.pour is None)
+    for key, f in lift.plane_fits.items():
+        pname = f.get("pour", key)
+        surface = f.get("surface", "toc")
+        p = lift.pour(pname)
+        plane = p.toc if surface == "toc" else p.bot
+        word = "TOC" if surface == "toc" else "U/S"
+        on = [e for e in lift.elevs if e.of == surface and not e.query and e.at is not None
+              and e.at.x is not None and e.at.y is not None and (e.pour == pname or e.pour is None)
               and pour_at(lift, e.at.x, e.at.y) is p]
-        worst = max((abs(p.toc.z(e.at.x, e.at.y) - e.value) for e in on), default=0.0)
+        worst = max((abs(plane.z(e.at.x, e.at.y) - e.value) for e in on), default=0.0) if plane else 0.0
         tol = max((e.tol for e in on), default=0.001)
         if f["n"] >= 4 and worst > tol and f["blunder"] is None:
             sus = [lift.elevs[i] for i in f.get("suspects", [])]
             why = ("one of these is wrong, and nothing on the sheet says which (cite a grade or another elevation): "
                    + ", ".join(f"{','.join(e.sheet)} {e.at.label} {e.value:.3f}" for e in sus)) if sus else                   "elevations don't fit one sloped plane and no single one explains it: warped top, or several wrong"
-            out.append(Result("plane", "ERROR", f"TOC of {name} is not a plane", None, worst, "m",
+            out.append(Result("plane", "ERROR", f"{word} of {pname} is not a plane", None, worst, "m",
                               [s for e in sus for s in e.sheet], why))
         elif f["n"] == 3:
-            out.append(Result("plane", "WARN", f"TOC of {name} from exactly 3 elevations", None, None, "", [],
+            out.append(Result("plane", "WARN", f"{word} of {pname} from exactly 3 elevations", None, None, "", [],
                               "a plane always fits 3 points, so a typo can't be caught; cite a 4th if the sheet has one"))
 
     # ---- grades
@@ -146,7 +163,9 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
         out.append(Result("tie", _status(d <= t.tol, t.query), f"{t.at.label} N {t.N:.3f} E {t.E:.3f}", 0.0, d, "mm",
                           t.sheet, t.query or f"computed N {N:.3f} E {E:.3f}"))
 
-    # ---- Lego: pours must not overlap; any small gap must be a declared joint of the right width
+    # ---- Lego: no shared volume; a small gap in a shared Z range must be a declared joint.
+    # Toc-only pours stay on the old 2D test. A bottom makes the test 3D: intervals that only
+    # touch (or miss) are stacked, not a clash. 0 mm contact is allowed inside a group or [[contact]].
     declared = {frozenset((j.a, j.b)): j for j in lift.joints}
     for p in lift.pours:
         if not p.polygon.is_valid:
@@ -155,10 +174,16 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
         A, B = p.polygon, q.polygon
         inter = A.intersection(B).area
         j = declared.get(frozenset((p.name, q.name)))
+        ip, iq = _z_interval(p), _z_interval(q)
+        both_3d = ip is not None and iq is not None
         if inter > 1.0:
+            if both_3d and not _z_overlap(ip, iq):
+                continue  # stacked: footprints overlap, elevations only touch or are separated
             out.append(Result("overlap", "ERROR", f"{p.name} overlaps {q.name}", 0.0, inter / 1e6, "m²",
                               j.sheet if j else [], "Lego rule: concrete can't occupy the same space twice"))
             continue
+        if both_3d and not _z_overlap(ip, iq):
+            continue  # no shared Z range, so a horizontal gap is not a missed joint
         gap = A.distance(B)
         if j:
             jscale = 1000.0 if j.unit == "m" else 1.0
@@ -169,9 +194,29 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
                                   else "")
             out.append(Result("joint", "OK" if ok else "ERROR", f"joint {p.name} | {q.name}",
                               j.width / jscale, gap / jscale, j.unit, j.sheet, note))
+        elif gap <= 0.5 and _may_touch(lift, p, q):
+            out.append(Result("contact", "OK", f"monolithic {p.name} | {q.name}", 0.0, gap, "mm", [],
+                              "0 mm contact is allowed for this group"))
         elif gap < lift.near_gap:
             out.append(Result("gap", "ERROR", f"{p.name} and {q.name} are {gap:.1f} mm apart", None, gap, "mm", [],
                               "no [[joint]] declared here: a missed expansion joint, or a drafting error"))
+
+    # ---- apron: the offset ring is a uniform buffer, and the thickness gate matches the sheet
+    for a in lift.aprons:
+        dists = []
+        for coords, _z, src in a.parts:
+            for (x1, y1), (x2, y2) in zip(coords, coords[1:]):
+                dists.append(src.distance(Point((x1 + x2) / 2, (y1 + y2) / 2)))
+        if not dists:
+            out.append(Result("apron", "ERROR", f"apron {a.name} has no outline", sheet=a.sheet_offset))
+            continue
+        worst = max(dists, key=lambda d: abs(d - a.offset_mm))
+        ok = abs(worst - a.offset_mm) <= 0.5
+        out.append(Result("apron", "OK" if ok else "ERROR", f"apron {a.name} offset", a.offset_mm, worst, "mm",
+                          a.sheet_offset, "" if ok else "offset ring is not a uniform buffer of the selected pours"))
+        if a.min_thickness_mm is not None:
+            out.append(Result("apron", "OK", f"apron {a.name} min thickness", a.min_thickness_mm,
+                              a.min_thickness_mm, "mm", a.sheet_min))
     for j in lift.joints:
         names = {p.name for p in lift.pours}
         for n in (j.a, j.b):
@@ -197,7 +242,7 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result
 
     # ---- citations: the number the spec typed is the number printed at that id
     if sheet_values is not None:
-        cites = [(r, r.expected) for r in out if r.kind in ("dim", "elev", "grade", "joint", "given")]
+        cites = [(r, r.expected) for r in out if r.kind in ("dim", "elev", "grade", "joint", "given", "apron")]
         cites += [(Result("tie", "", t.at.label, sheet=t.sheet), (t.N, t.E)) for t in lift.ties]
         for r, want in cites:
             wants = want if isinstance(want, tuple) else (want,)
@@ -259,6 +304,49 @@ def _facing_gaps(A, B, reach: float) -> list[float]:
                     if d <= reach:
                         out.append(d)
     return out
+
+
+def _surface_at(lift: Lift, e) -> tuple[float | None, str]:
+    """(z, error). `of` is toc or bot. A plan point uses that pour's plane; F1.bot uses the ref."""
+    if e.at is not None and e.at.surface and (e.at.x is None or e.at.y is None):
+        try:
+            return surface_z(lift, e.at), ""
+        except SpecError as err:
+            return None, str(err)
+    if e.at is None or e.at.x is None or e.at.y is None:
+        return None, "elevation needs a point"
+    p = lift.pour(e.pour) if e.pour else pour_at(lift, e.at.x, e.at.y)
+    plane = None if p is None else (p.bot if e.of == "bot" else p.toc)
+    if p is None or plane is None:
+        return None, "not on a pour with a bottom" if e.of == "bot" else "not on a pour with a TOC"
+    return plane.z(e.at.x, e.at.y), ""
+
+
+# Touching at a shared elevation is not an overlap. 0.5 mm, same band as a joint.
+_Z_EPS = 0.0005
+
+
+def _z_interval(p) -> tuple[float, float] | None:
+    if p.bot is None or p.toc is None:
+        return None
+    los, his = [], []
+    verts = list(p.vertices)
+    for h in p.holes:
+        verts.extend(h)
+    for _, x, y in verts:
+        los.append(p.bot.z(x, y))
+        his.append(p.toc.z(x, y))
+    return min(los), max(his)
+
+
+def _z_overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    return min(a[1], b[1]) - max(a[0], b[0]) > _Z_EPS
+
+
+def _may_touch(lift: Lift, p, q) -> bool:
+    if p.group and p.group == q.group:
+        return True
+    return any(p.name in c and q.name in c for c in lift.contacts)
 
 
 def _embed_z(lift: Lift, e) -> float | None:

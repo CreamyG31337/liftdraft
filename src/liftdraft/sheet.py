@@ -27,6 +27,7 @@ class SheetNumber:
     kind: str  # dim | elev | grade | dia | number
     bbox: tuple[float, float, float, float]  # PDF points, y down
     vertical: bool
+    page: int = 1
 
 
 def _kind(text: str, value: float) -> str:
@@ -59,7 +60,7 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
             continue
         c = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
         vertical = next((v for r, v in lines if r.contains(c)), (y1 - y0) > (x1 - x0))
-        out.append(SheetNumber("", word, val, _kind(word, val), (x0, y0, x1, y1), vertical))
+        out.append(SheetNumber("", word, val, _kind(word, val), (x0, y0, x1, y1), vertical, page))
     out.sort(key=lambda n: (round(n.bbox[1] / 4), n.bbox[0]))
     for i, n in enumerate(out, 1):
         n.id = f"D{i:03d}"
@@ -68,24 +69,71 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
 
 def write_numbers(pdf: str | Path, page: int, out_dir: str | Path) -> tuple[Path, Path, list[SheetNumber]]:
     """dims.json + a labelled PNG (each number tagged with its D-id) for the agent to look at."""
-    out_dir = Path(out_dir)
+    return _write_numbered(pdf, [(page, "")], Path(out_dir))
+
+
+def write_numbers_pages(pdf: str | Path, pages: list[int], out_dir: str | Path) -> tuple[Path, Path, list[SheetNumber]]:
+    """Same as write_numbers for several pages. More than one page prefixes ids P1:D001, P2:D001, ..."""
+    multi = len(pages) > 1
+    jobs = [(pg, f"P{pg}" if multi else "") for pg in pages]
+    return _write_numbered(pdf, jobs, Path(out_dir))
+
+
+def numbers_for_sheet(sheet) -> list[SheetNumber]:
+    """Every cited page of a loaded spec, ids prefixed the same way the spec qualifies them."""
+    pages = list(getattr(sheet, "pages", []) or [])
+    if not pages and getattr(sheet, "file", None):
+        pages = [type("P", (), {"page": sheet.page, "id": "", "file": sheet.file})()]
+    out: list[SheetNumber] = []
+    for sp in pages:
+        f = sp.file or getattr(sheet, "file", None)
+        if f is None:
+            continue
+        nums = numbers(f, sp.page)
+        for n in nums:
+            n.page = sp.page
+            if sp.id:
+                n.id = f"{sp.id}:{n.id}"
+        out.extend(nums)
+    return out
+
+
+def _write_numbered(pdf: str | Path, jobs: list[tuple[int, str]], out_dir: Path) -> tuple[Path, Path, list[SheetNumber]]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    nums = numbers(pdf, page)
+    nums: list[SheetNumber] = []
+    src = pymupdf.open(pdf)
+    doc = pymupdf.open()
+    for page, prefix in jobs:
+        page_nums = numbers(pdf, page)
+        for n in page_nums:
+            n.page = page
+            if prefix:
+                n.id = f"{prefix}:{n.id}"
+        nums.extend(page_nums)
+        doc.insert_pdf(src, from_page=page - 1, to_page=page - 1)
+        pg = doc[-1]
+        for n in page_nums:
+            r = pymupdf.Rect(n.bbox)
+            pg.draw_rect(r, color=(0.9, 0.1, 0.6), width=0.4)
+            pg.insert_text((r.x0, r.y0 - 0.8), n.id, fontsize=4.5, color=(0.9, 0.1, 0.6))
     js = out_dir / "sheet-numbers.json"
     js.write_text(json.dumps([asdict(n) for n in nums], indent=1), encoding="utf-8")
     png = out_dir / "sheet-numbers.png"
-    src = pymupdf.open(pdf)
-    doc = pymupdf.open()
-    doc.insert_pdf(src, from_page=page - 1, to_page=page - 1)
-    pg = doc[0]
-    for n in nums:
-        r = pymupdf.Rect(n.bbox)
-        pg.draw_rect(r, color=(0.9, 0.1, 0.6), width=0.4)
-        pg.insert_text((r.x0, r.y0 - 0.8), n.id, fontsize=4.5, color=(0.9, 0.1, 0.6))
-    pg.get_pixmap(dpi=200).save(png)
+    if doc.page_count:
+        doc[0].get_pixmap(dpi=200).save(png)
+        if len(jobs) > 1:
+            doc.save(out_dir / "sheet-numbers.pdf")
+            for i, (page, _prefix) in enumerate(jobs):
+                doc[i].get_pixmap(dpi=200).save(out_dir / f"sheet-numbers-p{page}.png")
+    multi = len(jobs) > 1
     md = out_dir / "sheet-numbers.md"
-    lines = ["| id | text | value | kind | vertical |", "|---|---|---|---|---|"]
-    lines += [f"| {n.id} | `{n.text}` | {n.value:g} | {n.kind} | {'yes' if n.vertical else ''} |" for n in nums]
+    if multi:
+        lines = ["| id | page | text | value | kind | vertical |", "|---|---|---|---|---|---|"]
+        lines += [f"| {n.id} | {n.page} | `{n.text}` | {n.value:g} | {n.kind} | {'yes' if n.vertical else ''} |"
+                  for n in nums]
+    else:
+        lines = ["| id | text | value | kind | vertical |", "|---|---|---|---|---|"]
+        lines += [f"| {n.id} | `{n.text}` | {n.value:g} | {n.kind} | {'yes' if n.vertical else ''} |" for n in nums]
     md.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return js, png, nums
 

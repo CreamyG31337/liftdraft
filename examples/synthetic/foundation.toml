@@ -1,0 +1,252 @@
+# Synthetic stepped foundation (made-up coordinates, N 1000 / E 2000).
+# Page 1 is the plan. Page 2 is a section: undersides, thicknesses, finished floor, infill note.
+# Run:  python examples/make_foundation.py
+#       python -m liftdraft check examples/synthetic/foundation.toml
+
+name = "synthetic-foundation"
+
+[sheet]
+file = "foundation.pdf"
+pages = [1, 2]
+page = 1
+scale = "1:50"
+register = [
+  { pdf = [160.0, 520.0], at = [0, 0] },
+  { pdf = [420.787, 434.961], at = [4600, 1500] },
+]
+
+[site]
+origin = { at = [0, 0], N = 1000.000, E = 2000.000 }
+bearing_deg = 0
+
+[levels]
+FF = 103.000
+
+# ------------------------------------------------------------------ pours
+[[pour]]
+name = "F1"
+group = "fdn"
+layer = "FTG"
+color = 30
+code = "FTG"
+outline = [
+  { n = "sw", x = 0, y = 0 },
+  { n = "se", x = 2000, y = 0 },
+  { n = "ne", x = 2000, y = 1500 },
+  { n = "nw", x = 0, y = 1500 },
+]
+bot = 100.000
+toc = 101.000
+thickness = 1000
+
+[[pour]]
+name = "TB"
+group = "fdn"
+layer = "TB"
+color = 4
+code = "TB"
+outline = [
+  { n = "sw", x = 2000, y = 0 },
+  { n = "se", x = 2600, y = 0 },
+  { n = "ne", x = 2600, y = 1500 },
+  { n = "nw", x = 2000, y = 1500 },
+]
+bot = 100.000
+toc = 101.600
+thickness = 1600
+
+[[pour]]
+name = "F2"
+group = "fdn"
+layer = "FTG"
+color = 30
+code = "FTG"
+outline = [
+  { n = "sw", x = 2600, y = 0 },
+  { n = "se", x = 4600, y = 0 },
+  { n = "ne", x = 4600, y = 1500 },
+  { n = "nw", x = 2600, y = 1500 },
+]
+bot = 100.000
+toc = 101.000
+thickness = 1000
+
+[[pour]]
+name = "DW"
+layer = "DW"
+color = 6
+code = "DW"
+outline = [
+  { n = "sw", x = 2100, y = 200 },
+  { n = "se", x = 2350, y = 200 },
+  { n = "ne", x = 2350, y = 1300 },
+  { n = "nw", x = 2100, y = 1300 },
+]
+bot = 101.600
+toc = 102.700
+thickness = 1100
+
+[[apron]]
+name = "infill"
+group = "fdn"
+offset_mm = 250
+min_thickness_mm = 400
+at = "bot"
+stake = true
+page = 2
+sheet_offset = "D012"
+sheet_min = "D011"
+
+# ------------------------------------------------------------------ plan dimensions (page 1)
+[[dim]]
+page = 1
+sheet = "D004"
+value = 2000
+a = "F1.sw"
+b = "F1.se"
+axis = "x"
+
+[[dim]]
+page = 1
+sheet = "D005"
+value = 600
+a = "TB.sw"
+b = "TB.se"
+axis = "x"
+
+[[dim]]
+page = 1
+sheet = "D006"
+value = 2000
+a = "F2.sw"
+b = "F2.se"
+axis = "x"
+
+[[dim]]
+page = 1
+sheet = "D003"
+value = 4600
+a = "F1.sw"
+b = "F2.se"
+axis = "x"
+
+[[dim]]
+page = 1
+sheet = "D007"
+value = 1500
+a = "F1.sw"
+b = "F1.nw"
+axis = "y"
+
+[[dim]]
+page = 1
+sheet = "D008"
+value = 250
+a = "DW.sw"
+b = "DW.se"
+axis = "x"
+
+# ------------------------------------------------------------------ section (page 2)
+[[elev]]
+page = 2
+sheet = "D001"
+value = 100.000
+at = "F1.sw"
+pour = "F1"
+of = "bot"
+
+[[elev]]
+page = 2
+sheet = "D004"
+value = 100.000
+at = "TB.sw"
+pour = "TB"
+of = "bot"
+
+[[elev]]
+page = 2
+sheet = "D008"
+value = 101.000
+at = "F1.ne"
+pour = "F1"
+of = "toc"
+
+[[elev]]
+page = 2
+sheet = "D006"
+value = 101.600
+at = "TB.ne"
+pour = "TB"
+of = "toc"
+
+[[elev]]
+page = 2
+sheet = "D007"
+value = 101.600
+at = "DW.sw"
+pour = "DW"
+of = "bot"
+
+[[elev]]
+page = 2
+sheet = "D002"
+value = 102.700
+at = "DW.ne"
+pour = "DW"
+of = "toc"
+
+[[elev]]
+page = 2
+sheet = "D003"
+of = "FF"
+value = 103.000
+
+[[dim]]
+page = 2
+sheet = "D010"
+axis = "z"
+value = 1000
+a = "F1.bot"
+b = "F1.toc"
+
+[[dim]]
+page = 2
+sheet = "D009"
+axis = "z"
+value = 1600
+a = "TB.bot"
+b = "TB.toc"
+
+[[dim]]
+page = 2
+sheet = "D005"
+axis = "z"
+value = 1100
+a = "DW.bot"
+b = "DW.toc"
+
+# ------------------------------------------------------------------ site ties printed on the plan
+[[tie]]
+page = 1
+at = [0, 0]
+N = 1000.000
+E = 2000.000
+sheet = ["D009", "D010"]
+
+[[tie]]
+page = 1
+at = [4600, 1500]
+N = 1001.500
+E = 2004.600
+sheet = ["D001", "D002"]
+
+# ------------------------------------------------------------------ not dimensions
+[[ignore]]
+page = 1
+sheet = ["D011", "D012", "D013"]
+reason = "title block (scale, drawing number, revision)"
+
+[[ignore]]
+page = 2
+sheet = ["D013", "D014", "D015"]
+reason = "section title block (scale, note number, revision)"

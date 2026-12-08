@@ -11,7 +11,7 @@ import pymupdf
 
 from . import sheet as sh
 from .checks import FAILING, Result, embed_z, sheet_status
-from .spec import Lift
+from .spec import Lift, pour_layer_specs
 
 COLORS = {  # PDF highlight colours
     "OK": (0.25, 0.85, 0.3),
@@ -28,27 +28,47 @@ OVERLAY = (0.9, 0.0, 0.9)
 # ---------------------------------------------------------------- field outputs
 
 
+def _rings(p):
+    return [p.vertices, *p.holes]
+
+
 def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]]:
     rows = []
     n = lift.first_point
     for p in lift.pours:
-        for vn, x, y in p.vertices:
-            N, E = lift.site.to_site(x, y)
-            z = p.toc.z(x, y) if p.toc else None
-            rows.append((n, N, E, z, f"{p.name}.{vn} TOC"))
-            n += 1
-        for h in p.holes:
-            for vn, x, y in h:
+        for ring in _rings(p):
+            for vn, x, y in ring:
                 N, E = lift.site.to_site(x, y)
-                z = p.toc.z(x, y) if p.toc else None
-                rows.append((n, N, E, z, f"{p.name}.{vn} TOC"))
-                n += 1
+                if p.bot is None:
+                    z = p.toc.z(x, y) if p.toc else None
+                    rows.append((n, N, E, z, f"{p.name}.{vn} TOC"))
+                    n += 1
+                else:
+                    stem = p.code or p.name
+                    rows.append((n, N, E, p.bot.z(x, y), f"{p.name}.{vn} {stem}-US"))
+                    n += 1
+                    zt = p.toc.z(x, y) if p.toc else None
+                    rows.append((n, N, E, zt, f"{p.name}.{vn} {stem}-TO"))
+                    n += 1
     for e in lift.embeds:
         N, E = lift.site.to_site(e.x, e.y)
         z = embed_z(lift, e)
         label = {"anchor": "AB", "sleeve": "SLV"}.get(e.kind, e.kind.upper())
         rows.append((n, N, E, z, f"{e.name} {label}" + (f" D{e.dia:g}" if e.dia else "")))
         n += 1
+    for a in lift.aprons:
+        if not a.stake:
+            continue
+        i = 0
+        for coords, z, _src in a.parts:
+            pts = list(coords)
+            if len(pts) >= 2 and pts[0] == pts[-1]:
+                pts = pts[:-1]
+            for x, y in pts:
+                i += 1
+                N, E = lift.site.to_site(x, y)
+                rows.append((n, N, E, z, f"{a.name}.{i} INFILL"))
+                n += 1
     return rows
 
 
@@ -61,27 +81,68 @@ def write_csv(lift: Lift, path: Path) -> Path:
     return path
 
 
+def _aci_layer(doc, name: str, color: int) -> None:
+    """ACI colour only. No true-colour / RGB, so TBC and Trimble Access honour the index."""
+    if name in doc.layers:
+        return
+    doc.layers.add(name, color=color)
+
+
 def write_dxf(lift: Lift, path: Path) -> Path:
     doc = ezdxf.new("R2013", setup=True)
     doc.header["$INSUNITS"] = 6  # metres
     msp = doc.modelspace()
-    for name, color in [("LD-POUR", 7), ("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3),
+    for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3),
                         ("LD-GRID", 8), ("LD-TEXT", 7), ("LD-STAKE", 4)]:
-        doc.layers.add(name, color=color)
+        _aci_layer(doc, name, color)
+    for p in lift.pours:
+        for lname, color, _role in pour_layer_specs(p):
+            _aci_layer(doc, lname, color)
+    for a in lift.aprons:
+        _aci_layer(doc, a.layer, 4 if a.color is None else a.color)
 
     def EN(x, y):
         N, E = lift.site.to_site(x, y)
         return E, N
 
-    zmin = min((p.toc.z(x, y) for p in lift.pours if p.toc for _, x, y in p.vertices), default=0.0)
+    def _z(p, x, y, bottom: bool, fallback: float) -> float:
+        plane = p.bot if bottom else p.toc
+        return plane.z(x, y) if plane is not None else fallback
+
+    zs = []
     for p in lift.pours:
-        pts = [(*EN(x, y), p.toc.z(x, y) if p.toc else zmin) for _, x, y in p.vertices]
-        msp.add_polyline3d(pts, close=True, dxfattribs={"layer": "LD-POUR"})
-        for h in p.holes:
-            hpts = [(*EN(x, y), p.toc.z(x, y) if p.toc else zmin) for _, x, y in h]
-            msp.add_polyline3d(hpts, close=True, dxfattribs={"layer": "LD-POUR"})
+        for _, x, y in p.vertices:
+            if p.bot is not None:
+                zs.append(p.bot.z(x, y))
+            if p.toc is not None:
+                zs.append(p.toc.z(x, y))
+    zmin = min(zs, default=0.0)
+    bylayer = {"color": 256}  # BYLAYER: the layer ACI colour is what the field software sees
+    for p in lift.pours:
+        specs = pour_layer_specs(p)
+        for lname, _color, role in specs:
+            if role == "vert":
+                for ring in _rings(p):
+                    for _, x, y in ring:
+                        msp.add_line((*EN(x, y), p.bot.z(x, y)), (*EN(x, y), p.toc.z(x, y)),
+                                     dxfattribs={"layer": lname, **bylayer})
+            else:
+                bottom = role == "us"
+                for ring in _rings(p):
+                    pts = [(*EN(x, y), _z(p, x, y, bottom, zmin)) for _, x, y in ring]
+                    msp.add_polyline3d(pts, close=True, dxfattribs={"layer": lname, **bylayer})
         c = p.polygon.centroid
-        msp.add_text(p.name, height=0.25, dxfattribs={"layer": "LD-TEXT"}).set_placement((*EN(c.x, c.y), zmin))
+        msp.add_text(p.name, height=0.25, dxfattribs={"layer": "LD-TEXT"}).set_placement(
+            (*EN(c.x, c.y), _z(p, c.x, c.y, False, zmin)))
+    for a in lift.aprons:
+        for coords, z, _src in a.parts:
+            xy = list(coords)
+            if len(xy) >= 2 and xy[0] == xy[-1]:
+                xy = xy[:-1]
+            if len(xy) < 2:
+                continue
+            msp.add_polyline3d([(*EN(x, y), z) for x, y in xy], close=True,
+                               dxfattribs={"layer": a.layer, **bylayer})
     for e in lift.embeds:
         z = embed_z(lift, e) or zmin
         layer = {"anchor": "LD-EMBED-ANCHOR", "sleeve": "LD-EMBED-SLEEVE"}.get(e.kind, "LD-EMBED")
@@ -199,10 +260,27 @@ def _fmt(v, unit):
 
 def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber], reg: sh.Registration | None,
                     path: Path) -> Path:
-    src = pymupdf.open(lift.sheet.file)
     doc = pymupdf.open()
-    doc.insert_pdf(src, from_page=lift.sheet.page - 1, to_page=lift.sheet.page - 1)
-    pg = doc[0]
+    # (source file, source page) -> page index in the check PDF
+    index: dict[tuple[str, int], int] = {}
+    plan_i = None
+    plan_file = str(lift.sheet.file) if lift.sheet.file else ""
+    for sp in lift.sheet.pages or []:
+        f = sp.file or lift.sheet.file
+        if f is None:
+            continue
+        src = pymupdf.open(f)
+        doc.insert_pdf(src, from_page=sp.page - 1, to_page=sp.page - 1)
+        src.close()
+        index[(str(f), sp.page)] = doc.page_count - 1
+        if str(f) == plan_file and sp.page == lift.sheet.page:
+            plan_i = doc.page_count - 1
+    if doc.page_count == 0 and lift.sheet.file:
+        src = pymupdf.open(lift.sheet.file)
+        doc.insert_pdf(src, from_page=lift.sheet.page - 1, to_page=lift.sheet.page - 1)
+        src.close()
+        index[(plan_file, lift.sheet.page)] = 0
+        plan_i = 0
     st = sheet_status(results)
     for r in results:
         if r.kind == "sheet":
@@ -219,13 +297,27 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         n = by_id.get(sid)
         if not n:
             continue
+        key = (plan_file, n.page)
+        for sp in lift.sheet.pages:
+            if sp.page != n.page:
+                continue
+            f = sp.file or lift.sheet.file
+            if f is None or (str(f), sp.page) not in index:
+                continue
+            prefixed = bool(sp.id) and sid.startswith(sp.id + ":")
+            bare = not sp.id and ":" not in sid
+            key = (str(f), sp.page)
+            if prefixed or bare:
+                break
+        pg = doc[index.get(key, 0)]
         rect = pymupdf.Rect(n.bbox)
         a = pg.add_highlight_annot(rect.quad)
         a.set_colors(stroke=COLORS.get(status, (1, 1, 0)))
         a.set_info(title=f"liftdraft {status}", content=f"{sid} {n.text}\n" + "\n".join(detail.get(sid, [])))
         a.update(opacity=0.45)
 
-    if reg is not None:
+    if reg is not None and plan_i is not None:
+        pg = doc[plan_i]
         ocg = doc.add_ocg("LIFTDRAFT DRAFTED LINEWORK", on=True)
         shape = pg.new_shape()
         for p in lift.pours:

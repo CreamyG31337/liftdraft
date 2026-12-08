@@ -1,6 +1,6 @@
 """liftdraft command line.
 
-    python -m liftdraft dims    lift.pdf [--page 1] [--out folder]      number every dimension on the sheet
+    python -m liftdraft dims    lift.pdf [--page 1] [--pages 1,2] [--out folder]   number every dimension on the sheet
     python -m liftdraft snap    lift.pdf X Y [--page 1]                 nearest grid intersection (PDF points)
     python -m liftdraft check   lift.toml [--out folder]                build + check + highlighted sheet
     python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z]          two drafters, vertex by vertex
@@ -18,11 +18,17 @@ from .spec import load
 
 def cmd_dims(a) -> int:
     out = Path(a.out or Path(a.pdf).with_suffix("").as_posix() + "-liftdraft")
-    js, png, nums = sh.write_numbers(a.pdf, a.page, out)
+    if a.pages:
+        pages = [int(p) for p in a.pages.split(",") if p.strip()]
+        js, png, nums = sh.write_numbers_pages(a.pdf, pages, out)
+        where = "pages " + ",".join(str(p) for p in pages)
+    else:
+        js, png, nums = sh.write_numbers(a.pdf, a.page, out)
+        where = f"page {a.page}"
     kinds = {}
     for n in nums:
         kinds[n.kind] = kinds.get(n.kind, 0) + 1
-    print(f"{len(nums)} numbers on page {a.page}: " + ", ".join(f"{v} {k}" for k, v in kinds.items()))
+    print(f"{len(nums)} numbers on {where}: " + ", ".join(f"{v} {k}" for k, v in kinds.items()))
     print(f"labelled sheet: {png}\ntable: {js.with_suffix('.md')}\njson: {js}")
     if not nums:
         print("No text layer: this looks like a scan. Cite dimensions by description instead (see README).")
@@ -43,7 +49,7 @@ def cmd_check(a) -> int:
         return 2
     out = Path(a.out) if a.out else lift.path.parent / f"{lift.path.stem}-out"
     out.mkdir(parents=True, exist_ok=True)
-    nums = sh.numbers(lift.sheet.file, lift.sheet.page) if lift.sheet.file else []
+    nums = sh.numbers_for_sheet(lift.sheet) if lift.sheet.file else []
     results = checks.run(lift, {n.id: n.value for n in nums} if lift.sheet.file else None)
     reg, reg_res = outputs.registration(lift)
     results += reg_res
@@ -62,8 +68,15 @@ def cmd_check(a) -> int:
         try:
             import pymupdf
 
-            pymupdf.open(files["highlighted sheet"])[0].get_pixmap(dpi=150).save(out / f"{lift.name}-check.png")
+            pdf = pymupdf.open(files["highlighted sheet"])
+            pdf[0].get_pixmap(dpi=150).save(out / f"{lift.name}-check.png")
             files["highlighted sheet PNG"] = out / f"{lift.name}-check.png"
+            if len(lift.sheet.pages) > 1:
+                for i, sp in enumerate(lift.sheet.pages):
+                    if i < pdf.page_count:
+                        png = out / f"{lift.name}-check-p{sp.page}.png"
+                        pdf[i].get_pixmap(dpi=150).save(png)
+                        files[f"highlighted page {sp.page}"] = png
         except Exception:
             pass
     rep = outputs.write_report(lift, results, out / f"{lift.name}-report.md", files)
@@ -114,6 +127,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("dims", help="number every dimension/elevation on a sheet")
     p.add_argument("pdf")
     p.add_argument("--page", type=int, default=1)
+    p.add_argument("--pages", help="comma-separated pages, e.g. 1,2 (ids become P1:D001)")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_dims)
     p = sub.add_parser("snap", help="nearest grid-line intersection to an approximate PDF point")

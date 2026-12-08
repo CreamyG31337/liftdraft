@@ -29,14 +29,16 @@ You're done when nothing is red or amber.
   grade), a single wrong elevation is isolated and named. With only 4 it says "one of these is wrong" rather than guess.
 - **The Lego rule:** pours can't overlap, and any gap under 50 mm must be a declared joint of the right width,
   constant along its length. A missed 12.5 mm expansion joint is an error, not a surprise on the next lift.
+  With a bottom elevation the test is 3D: pours that only touch in Z are stacked, and a 0 mm touch inside a
+  `group` or `[[contact]]` is monolithic. A non-zero gap in a shared Z range is still an error.
 - **Embeds:** inside the concrete, not in a joint, minimum edge distance, no clashes.
 - **Site ties:** grid coordinates printed on the sheet against the site transform.
 - **Overlay:** the drafted linework is drawn on its own toggleable layer over the source PDF, registered to two grid
   intersections, with a scale check against the title block. Corners that don't land on drawn linework are flagged.
 
-Outputs: DXF in site coordinates (3D polylines at TOC, embeds at their top elevation), a stake-out CSV
-(`P,N,E,Z,Code`), the highlighted sheet PDF (highlights carry comments: open it in Bluebeam), a plan PNG of the
-DXF, and `report.md` with the RFI list.
+Outputs: DXF in site coordinates (3D polylines at TOC, or a US / TO / VERT wireframe when a pour has a bottom;
+ACI colours, no RGB override), a stake-out CSV (`P,N,E,Z,Code`), the highlighted sheet PDF (one page or several;
+highlights carry comments: open it in Bluebeam), a plan PNG of the DXF, and `report.md` with the RFI list.
 
 ## Two drafters: `compare`
 
@@ -47,7 +49,7 @@ It writes a CSV and a marker DXF (red = off, magenta/cyan = only in one file, wi
 ## Commands
 
 ```
-python -m liftdraft dims    lift.pdf [--page 1]                number every number on the sheet -> labelled PNG + table
+python -m liftdraft dims    lift.pdf [--page 1] [--pages 1,2]   number every number on the sheet -> labelled PNG + table
 python -m liftdraft snap    lift.pdf X Y                       nearest grid intersection to a rough PDF point
 python -m liftdraft check   lift.toml [--out folder]           build + check + highlighted sheet; exit 1 while red/amber
 python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--layer L] [--exclude-layer L]
@@ -58,6 +60,13 @@ Try it on the synthetic sheet (made-up coordinates, two planted drawing errors):
 ```
 python examples/make_synthetic.py
 python -m liftdraft check examples/synthetic/lift2.toml
+```
+
+A stepped foundation (plan plus section, still made-up coordinates) is the same idea:
+
+```
+python examples/make_foundation.py
+python -m liftdraft check examples/synthetic/foundation.toml
 ```
 
 ## Workflow for an agent
@@ -83,31 +92,49 @@ and no `sheet` id, so they are visible in the report.
 ```toml
 name = "..."
 [sheet]            file, page, scale = "1:50", units = "mm"|"m", register = [{ pdf = [x, y], at = "P1.sw"|["@A", "@1"] }, ...], snap = true
+                   pages = [1, 2] writes ids P1:D014, P2:D014. page = is the plan page (register and overlay).
+                   [[sheet]] is the other form (do not mix it with [sheet]): each entry has file, page, optional id = "S2"
 [site]             origin = { at = ["@A", "@1"], N = ..., E = ... }, bearing_deg = (grid bearing of local +y)
 [vars]             joint = 12.5                    -> "$joint" in expressions
+[levels]           FF = 102.500                    a named elevation that is not a pour surface
 [grids.x] / [grids.y]   A = 0, B = "@A+6000"
 [tolerance]        dim_mm = 0.5, elev_mm = 1, grade_pct = 0.05, tie_mm = 5, near_gap_mm = 50
 [[pour]]           name, outline = [{ n = "sw", x = "@A-300", y = "@1-300" }, ...], toc = 181.25 | { fit = "elev" } |
                    { at = "sw", z = 181.25, grade_x = -1.0, grade_y = 0 }
+                   bot = 180.250 (m) and/or thickness = 1000 (mm). toc only is unchanged.
+                   layer = "FTG", color = 30 (ACI 1..255, no RGB), code = "FTG", group = "fdn"
+[[contact]]        pours = ["F1", "TB1", ...]      these may meet at 0 mm. A non-zero gap under near_gap_mm is still an error.
 [[joint]]          between = ["P1", "P2"], width, sheet
+[[apron]]          name, group = "fdn" | pours = [...], offset_mm, min_thickness_mm, layer = "LD-INFILL",
+                   color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min
 [[embed]]          name, kind = anchor|sleeve|point, at = [x, y], dia, proj (mm above TOC) | top (m), min_edge,
                    pattern = { nx, ny, dx, dy }  -> names AB-1, AB-2, ...
-[[dim]]            sheet, value, a, b, axis = x|y|aligned   (a/b: "grid:A", "P1.sw", "AB-1", or [x, y])
-[[elev]]           sheet, value, at, of = toc|top, pour
+[[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "AB-1", or [x, y])
+                   page = 2   qualifies a bare id when the sheet has more than one page
+[[elev]]           sheet, value, at, of = toc|bot|top|<level>, pour
 [[grade]]          sheet, pour, axis, value (% , + rising toward +axis), note
 [[given]]          sheet, embed, attr = dia|proj, value
 [[tie]]            sheet = [N id, E id], at, N, E
-[[ignore]]         sheet = ["D001", "D044-D046"], reason
+[[ignore]]         sheet = ["D001", "D044-D046"], reason, page
 any check:         query = "..." (known drawing error), tol = ...
 ```
 
+A pour with only `toc` is exactly the old slab: one polyline on `layer` (default `LD-POUR`), stake code
+`{name}.{vertex} TOC`, and the 2D Lego rule. `bot` or `thickness` adds a bottom. The DXF then has
+`{layer}-US`, `{layer}-TO` and `{layer}-VERT` (ACI colour, entities BYLAYER) and the CSV has
+`{code}-US` and `{code}-TO`. Pours that share a `group` (or a `[[contact]]` list) may touch at 0 mm.
+Anything thicker than a touch, and under `near_gap_mm`, still has to be a `[[joint]]`. Two pours whose
+`[bot, top]` only meet at one elevation, or miss each other, are stacked, not a clash. An `[[apron]]` is
+the outward offset of those pours (a mud-slab border). It is not a pour, so the Lego rule ignores it.
+
 Plan values are mm in the drawing's grid frame; elevations are metres. Expressions allow `+ - * / ( )`,
-`@grid` and `$var`.
+`@grid` and `$var`. On a multi-page sheet a bare `D014` needs `page = 2`, or write `P2:D014` / `S2:D014`.
 
 ## Limits (prototype)
 
-- Plan-view slabs/pours with straight edges, vertical sleeves, point embeds. Not yet: arcs, walls, blockouts,
-  horizontal pipes, sections/details, rotated grids within one sheet.
+- Plan-view pours with straight edges, vertical sides, vertical sleeves, point embeds. A section sheet can be
+  cited (`pages`, `axis = "z"`, `of = "bot"`), but the linework checked against the PDF is the plan.
+  Not yet: arcs, blockouts, horizontal pipes, rotated grids within one sheet.
 - Needs a vector PDF (what CAD plots). For a scan, `dims` finds nothing; cite numbers by description instead
   and coverage can't be checked.
 - The overlay check assumes the drawing is to scale; treat its warnings as hints.

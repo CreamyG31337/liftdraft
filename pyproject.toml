@@ -1,6 +1,6 @@
 [project]
 name = "liftdraft"
-version = "0.1.0"
+version = "0.2.0"
 description = "Draft simple lift drawings (slabs, embeds, sloped TOC) from a cited spec, and check every dimension on the sheet against the result."
 readme = "README.md"
 requires-python = ">=3.10"
