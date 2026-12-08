@@ -303,3 +303,43 @@ def test_field_dxf_names_every_object_and_has_no_text(tmp_path):
     d.add_point("WP1", (0, 0))
     doc = ezdxf.readfile(d.write_dxf(tmp_path / "c.dxf"))
     assert {e.get_xdata(cad.TRIMBLE_NAME)[0].value for e in doc.modelspace()} == {"WALL-E", "WP1"}
+
+
+def test_grid_layer_style_and_building_label(tmp_path):
+    import ezdxf
+
+    from liftdraft import cad
+
+    lift = load(_spec(tmp_path, """
+        [output]
+        grid_layer = "BLDG GL"
+        label = "BLDG"
+        [site]
+        origin = { at = [0, 0], N = 1000, E = 2000 }
+        bearing_deg = 30
+        [grids.x]
+        1 = 0
+        2 = 8000
+        [grids.y]
+        B = 0
+        A = 4000
+        [[pour]]
+        name = "S"
+        toc = 100.0
+        outline = [[0, 0], [8000, 0], [8000, 4000], [0, 4000]]
+    """))
+    doc = ezdxf.readfile(outputs.write_dxf(lift, tmp_path / "g.dxf"))
+    assert doc.header["$LTSCALE"] == pytest.approx(0.6)
+    gl = doc.layers.get("BLDG GL")
+    assert gl.dxf.color == 40 and gl.dxf.linetype == "CENTER2"
+    lines = doc.modelspace().query('LINE[layer=="BLDG GL"]')
+    assert sorted(e.get_xdata(cad.TRIMBLE_NAME)[0].value for e in lines) == ["BLDG GL 1", "BLDG GL 2", "BLDG GL A", "BLDG GL B"]
+    a = next(e for e in lines if e.get_xdata(cad.TRIMBLE_NAME)[0].value == "BLDG GL A")
+    assert a.dxf.start.distance(a.dxf.end) == pytest.approx(12.0)  # 8 m of grid + 2 m each end
+    (txt,) = doc.modelspace().query("MTEXT")
+    assert txt.text == "BLDG" and txt.dxf.color == 1 and txt.dxf.char_height == 1.0
+    n, e = lift.site.to_site(4000, 2000)
+    assert (txt.dxf.insert.x, txt.dxf.insert.y) == pytest.approx((e, n))
+    d = txt.dxf.text_direction.normalize()  # along grids A/B, which run along local +x
+    (n0, e0), (n1, e1) = lift.site.to_site(0, 0), lift.site.to_site(1000, 0)
+    assert (d.x, d.y) == pytest.approx(((e1 - e0), (n1 - n0)), abs=1e-6)

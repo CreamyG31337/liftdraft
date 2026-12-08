@@ -178,14 +178,21 @@ def _aci_layer(doc, name: str, color: int) -> None:
 
 
 def write_dxf(lift: Lift, path: Path) -> Path:
-    """Field DXF. No TEXT: every object carries its name in TrimbleName (pour + U/S, T/O or VERT)."""
+    """Field DXF. Every object carries its name in TrimbleName (pour + U/S, T/O or VERT).
+
+    Gridlines: orange (ACI 40) CENTER2 on [output] grid_layer, 2 m past the outer grids, $LTSCALE 0.6,
+    named "<grid_layer> <grid>". The only text is the optional [output] label: red, 1 m, at the grid
+    centre, along the long gridlines.
+    """
     doc = ezdxf.new("R2013", setup=True)
     doc.header["$INSUNITS"] = 6  # metres
+    doc.header["$LTSCALE"] = 0.6  # CENTER2 gridlines read well at site scale (same as the survey GL exports)
     doc.appids.new(TRIMBLE_NAME)
     msp = doc.modelspace()
-    for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3),
-                        ("LD-GRID", 8), ("LD-STAKE", 4)]:
+    for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3), ("LD-STAKE", 4)]:
         _aci_layer(doc, name, color)
+    if lift.grid_layer not in doc.layers:
+        doc.layers.add(lift.grid_layer, color=40, linetype="CENTER2")
     for p in lift.pours:
         for lname, color, _role in pour_layer_specs(p):
             _aci_layer(doc, lname, color)
@@ -266,16 +273,35 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             ents = [msp.add_point((E_, N_, z), dxfattribs={"layer": layer})]
         for ent in ents:
             trimble_name(ent, e.name)
-    xs = [x for p in lift.pours for _, x, _ in p.vertices]
-    ys = [y for p in lift.pours for _, _, y in p.vertices]
-    if xs:
-        x0, x1, y0, y1 = min(xs) - 1000, max(xs) + 1000, min(ys) - 1000, max(ys) + 1000
-        for g, x in lift.grids_x.items():
-            trimble_name(msp.add_line((*EN(x, y0), zmin), (*EN(x, y1), zmin), dxfattribs={"layer": "LD-GRID"}), f"GRID {g}")
-        for g, y in lift.grids_y.items():
-            trimble_name(msp.add_line((*EN(x0, y), zmin), (*EN(x1, y), zmin), dxfattribs={"layer": "LD-GRID"}), f"GRID {g}")
+    _write_grids(msp, lift, EN, zmin)
     doc.saveas(path)
     return path
+
+
+def _write_grids(msp, lift: Lift, EN, z: float) -> None:
+    """Gridlines 2 m past the outer grids (pour extents when one direction has no grids), plus the label."""
+    gx, gy = list(lift.grids_x.values()), list(lift.grids_y.values())
+    xs = gx or [x for p in lift.pours for _, x, _ in p.vertices]
+    ys = gy or [y for p in lift.pours for _, _, y in p.vertices]
+    if not xs or not ys:
+        return
+    x0, x1, y0, y1 = min(xs) - 2000, max(xs) + 2000, min(ys) - 2000, max(ys) + 2000
+    layer = lift.grid_layer
+    stem = "GRID" if layer == "LD-GRID" else layer
+    attrs = {"layer": layer, "color": 256, "linetype": "BYLAYER"}
+    for g, x in lift.grids_x.items():
+        trimble_name(msp.add_line((*EN(x, y0), z), (*EN(x, y1), z), dxfattribs=attrs), f"{stem} {g}")
+    for g, y in lift.grids_y.items():
+        trimble_name(msp.add_line((*EN(x0, y), z), (*EN(x1, y), z), dxfattribs=attrs), f"{stem} {g}")
+    if not lift.label:
+        return
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    along_x = (max(xs) - min(xs)) >= (max(ys) - min(ys))  # the long gridlines run along this axis
+    e0, n0 = EN(cx, cy)
+    e1, n1 = EN(cx + 1000, cy) if along_x else EN(cx, cy + 1000)
+    msp.add_mtext(lift.label, dxfattribs={
+        "layer": layer, "color": 1, "char_height": 1.0, "attachment_point": 5,
+        "insert": (e0, n0, z), "text_direction": (e1 - e0, n1 - n0, 0.0)})
 
 
 def render_dxf(dxf: Path, png: Path) -> Path:

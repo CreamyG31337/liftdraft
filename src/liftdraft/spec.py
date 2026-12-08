@@ -310,6 +310,8 @@ class Lift:
     sheet: SheetCfg
     near_gap: float = 50.0
     first_point: int = 1000
+    grid_layer: str = "LD-GRID"  # [output] grid_layer; gridlines are named "<grid_layer> <grid>"
+    label: str = ""  # [output] label: one red text at the grid centre, along the long gridlines
     plane_fits: dict[str, dict] = field(default_factory=dict)  # pour -> fit info (residuals, blunder)
     contacts: list[set[str]] = field(default_factory=list)  # pour-name sets that may touch at 0 mm
     aprons: list[Apron] = field(default_factory=list)
@@ -699,6 +701,8 @@ def load(path: str | Path) -> Lift:
         ),
         near_gap=float(tol.get("near_gap_mm", 50.0)),
         first_point=int(raw.get("output", {}).get("first_point", 1000)),
+        grid_layer=str(raw.get("output", {}).get("grid_layer", "LD-GRID")).strip() or "LD-GRID",
+        label=str(raw.get("output", {}).get("label", "")).strip(),
         tie_tol_mm=tol_tie,
         contacts=[],
         levels={str(k): float(v) for k, v in raw.get("levels", {}).items()},
