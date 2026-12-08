@@ -1,0 +1,118 @@
+# Synthetic slab with filleted corners and a horizontal sleeve. Made-up coordinates.
+# python examples/make_curved_slab.py
+# python -m liftdraft check examples/synthetic/curved_slab.toml
+
+name = "synthetic-slab"
+
+[sheet]
+file = "curved_slab.pdf"
+page = 1
+scale = "1:50"
+snap = false
+register = [
+  { pdf = [90, 441.575], at = "W" },
+  { pdf = [656.929, 441.575], at = "E" },
+]
+
+[site]
+origin = { at = [0, 0], N = 1000, E = 2000 }
+bearing_deg = 0
+
+[points]
+W = [0, 3500]
+E = [10000, 3500]
+SOUTH = [5000, 0]
+NORTH = [5000, 7000]
+
+[[pour]]
+name = "SLAB"
+outline = [
+  { n = "sw", x = 0, y = 0, fillet = 1500 },
+  { n = "se", x = 10000, y = 0, fillet = 1500 },
+  { n = "ne", x = 10000, y = 7000, fillet = 1500 },
+  { n = "nw", x = 0, y = 7000, fillet = 1500 },
+]
+bot = 100.000
+toc = 102.000
+thickness = 2000
+
+[[embed]]
+name = "AB"
+kind = "anchor"
+at = [2500, 800]
+dia = 24
+proj = 75
+min_edge = 100
+pattern = { nx = 5, ny = 1, dx = 1000, dy = 0 }
+
+[[embed]]
+name = "SLV"
+kind = "sleeve"
+at = [3000, 2500]
+at_end = [7000, 2500]
+invert = 100.600
+top = 100.800
+dia = 400
+
+[[dim]]
+sheet = "D001"
+value = 10000
+a = "W"
+b = "E"
+axis = "x"
+
+[[dim]]
+sheet = "D002"
+value = 7000
+a = "SOUTH"
+b = "NORTH"
+axis = "y"
+
+[[radius]]
+sheet = "D003"
+pour = "SLAB"
+corner = "se"
+value = 1500
+
+[[dim]]
+sheet = "D004"
+value = 1000
+a = "AB-1"
+b = "AB-2"
+axis = "x"
+
+[[given]]
+sheet = "D005"
+embed = "AB"
+attr = "dia"
+value = 24
+
+[[given]]
+sheet = "D006"
+embed = "SLV"
+attr = "dia"
+value = 400
+
+[[elev]]
+sheet = "D007"
+at = "SLV"
+of = "top"
+value = 100.800
+
+[[elev]]
+sheet = "D008"
+at = "SLAB.sw_pc"
+pour = "SLAB"
+of = "toc"
+value = 102.000
+
+[[elev]]
+sheet = "D009"
+at = "SLAB.sw_pc"
+pour = "SLAB"
+of = "bot"
+value = 100.000
+
+[[ignore]]
+box = [690, 580, 890, 690]
+reason = "title block"

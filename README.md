@@ -53,9 +53,15 @@ It writes a CSV and a marker DXF (red = off, magenta/cyan = only in one file, wi
 ```
 python -m liftdraft dims    lift.pdf [--page 1] [--pages 1,2]   number every number on the sheet -> labelled PNG + table
 python -m liftdraft snap    lift.pdf X Y                       nearest grid intersection to a rough PDF point
+python -m liftdraft view    lift.toml [--at P1.sw] [--radius-mm 2000] [--dpi 300]
+python -m liftdraft inspect lift.toml [--dist A B] [--angle A V B] [--perp P A B]
 python -m liftdraft check   lift.toml [--out folder]           build + check + highlighted sheet; exit 1 while red/amber
-python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--layer L] [--exclude-layer L]
+python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--mode vertices|edges] [--layer L] [--exclude-layer L]
 ```
+
+`view` draws the drafted linework on the sheet. `--at` zooms to one corner. `inspect` prints lengths, bearings,
+areas, and one-off measurements while the spec is still open. `compare --mode edges` measures point-to-line
+distance, so a true arc and a stroked arc can agree even when their vertices do not. `--mode vertices` is the default.
 
 Try it on the synthetic sheet (made-up coordinates, two planted drawing errors):
 
@@ -64,28 +70,37 @@ python examples/make_synthetic.py
 python -m liftdraft check examples/synthetic/lift2.toml
 ```
 
-A stepped foundation (plan plus section, still made-up coordinates) is the same idea:
+A stepped foundation (plan plus section, still made-up coordinates):
 
 ```
 python examples/make_foundation.py
 python -m liftdraft check examples/synthetic/foundation.toml
 ```
 
+A skewed abutment (two 135° wings, a 1H:8V stem, plan and section) and a filleted slab:
+
+```
+python examples/make_abutment.py
+python -m liftdraft check examples/synthetic/abutment.toml
+python examples/make_curved_slab.py
+python -m liftdraft check examples/synthetic/curved_slab.toml
+```
+
 ## Workflow for an agent
 
-1. `dims` the sheet (`--pages 1,2` when a section is on another page). Look at the labelled PNG **and** the plain sheet.
-   Read every note, detail and section that applies.
-2. Write the spec (`examples/synthetic/lift2.toml` for a slab, `examples/synthetic/foundation.toml` for a plan plus a
-   section). Grids first, then pours from grids and edge offsets, embeds, then one `[[dim]]` / `[[elev]]` / `[[grade]]` /
-   `[[given]]` / `[[tie]]` per number on the sheet, each with its `sheet` id. Build the geometry from the fewest numbers,
-   so the rest stay as independent checks.
-3. `check`. Look at the highlighted PNG.
-4. For each red, re-read the sheet. If you misread it, fix the spec. If the **drawing** is wrong (the dimensions don't
-   close, an elevation doesn't fit the plane), add `query = "..."` saying what's wrong and what you used. Never
-   change a value just to turn it green.
-5. Repeat until nothing is red or amber. Report the queries to the person as an RFI list. They decide.
-6. For anything going to the field, a person opens the highlighted PDF and signs off. Optionally, a blind second
-   draft (a fresh agent, not shown the first spec) plus `compare` covers the two-drafter check.
+1. **Register and number.** `dims` the sheet (`--pages 1,2` when a section is on another page). Look at the labelled
+   PNG and the plain sheet. Pick two grid intersections or workpoints and put them in `sheet.register`.
+2. **Build with COGO.** Write the spec from grids, offsets, bearings, fillets and batters
+   (`examples/synthetic/lift2.toml`, `foundation.toml`, `abutment.toml`, `curved_slab.toml`). One check per number
+   on the sheet. Build the geometry from the fewest numbers, so the rest stay independent.
+3. **Look.** `view` the overlay, and `view --at` a corner or a wing. On a section page, `section_cut` draws the
+   live cut on that page. `inspect --dist` / `--angle` / `--perp` while you are still drafting.
+4. **Check to nothing red or amber.** `check`. If you misread a number, fix the spec. If the drawing is wrong,
+   add `query = "..."` and do not change the value just to turn it green. Title-block noise can sit in an
+   `[[ignore]]` box. Repeat until the run exits 0.
+5. **Optional second draft.** A fresh draft, not shown the first spec, plus `compare` (use `--mode edges --z` when
+   the linework has arcs or a top and a bottom at the same plan point). A person opens the highlighted PDF before
+   anything goes to the field.
 
 Assumptions not printed on the sheet (e.g. "no cross-fall shown, so 0%") go in with `note = "assumption: ..."`
 and no `sheet` id, so they are visible in the report.
@@ -97,14 +112,20 @@ name = "..."
 [sheet]            file, page, scale = "1:50", units = "mm"|"m", register = [{ pdf = [x, y], at = "P1.sw"|["@A", "@1"] }, ...], snap = true
                    pages = [1, 2] writes ids P1:D014, P2:D014. page = is the plan page (register and overlay).
                    [[sheet]] is the other form (do not mix it with [sheet]): each entry has file, page, optional id = "S2"
+                   a section page may set section_cut = { p0 = [x, y], p1 = [x, y], register = [{ pdf = [x, y], at = [station_mm, elev_mm] }, ...] }
 [site]             origin = { at = ["@A", "@1"], N = ..., E = ... }, bearing_deg = (grid bearing of local +y)
+                   or workpoints = [{ at = [x, y], N = ..., E = ... }, { at = ..., N = ..., E = ... }]
+                   two workpoints set the bearing and check the distance against tolerance.tie_mm
+[points]           A = [x, y], B = { from = "A", bearing_deg = 45, dist = 3000 }
 [vars]             joint = 12.5                    -> "$joint" in expressions
 [levels]           FF = 102.500                    a named elevation that is not a pour surface
 [grids.x] / [grids.y]   A = 0, B = "@A+6000"
 [tolerance]        dim_mm = 0.5, elev_mm = 1, grade_pct = 0.05, tie_mm = 5, near_gap_mm = 50
 [[pour]]           name, outline = [{ n = "sw", x = "@A-300", y = "@1-300" }, ...], toc = 181.25 | { fit = "elev" } |
                    { at = "sw", z = 181.25, grade_x = -1.0, grade_y = 0 }
-                   bot = 180.250 (m) and/or thickness = 1000 (mm). toc only is unchanged.
+                   bot = 100.000 (m) and/or thickness = 1000 (mm). toc only is unchanged.
+                   a vertex may set bulge = <dxf bulge> or fillet = <R mm> (the corner becomes pc / pt + an arc)
+                   batter = { hv = 0.125, direction = "in" } when both bot and toc exist (1H:8V is 0.125)
                    layer = "FTG", color = 30 (ACI 1..255, no RGB), code = "FTG", group = "fdn"
 [[contact]]        pours = ["F1", "TB1", ...]      these may meet at 0 mm. A non-zero gap under near_gap_mm is still an error.
 [[joint]]          between = ["P1", "P2"], width, sheet
@@ -112,13 +133,18 @@ name = "..."
                    color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min
 [[embed]]          name, kind = anchor|sleeve|point, at = [x, y], dia, proj (mm above TOC) | top (m), min_edge,
                    pattern = { nx, ny, dx, dy }  -> names AB-1, AB-2, ...
+                   a horizontal sleeve also sets at_end = [x, y] and invert = <m> or cl_z = <m>
 [[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "level:FF", "AB-1", or [x, y])
                    page = 2   qualifies a bare id when the sheet has more than one page
 [[elev]]           sheet, value, at, of = toc|bot|top|<level>, pour
 [[grade]]          sheet, pour, axis, value (% , + rising toward +axis), note
 [[given]]          sheet, embed, attr = dia|proj, value
 [[tie]]            sheet = [N id, E id], at, N, E
+[[angle]]          sheet, value (degrees), a, vertex, b, tol = 0.05
+[[radius]]         sheet, value, pour + corner (or arc), tol defaults to dim_mm, unit = mm|m
+[[batter]]         sheet, value = 0.125 or "1H:8V", pour, tol = 0.005
 [[ignore]]         sheet = ["D001", "D044-D046"], reason, page
+                   or box = [x0, y0, x1, y1] in PDF points, page, reason (the title block)
 any check:         query = "..." (known drawing error), tol = ...
 ```
 
@@ -136,9 +162,9 @@ A `[levels]` name is also a Z endpoint: `a = "F1.toc"` `b = "level:FF"` `axis = 
 
 ## Limits (prototype)
 
-- Plan-view pours with straight edges, vertical sides, vertical sleeves, point embeds. A section sheet can be
-  cited (`pages`, `axis = "z"`, `of = "bot"`), but the linework checked against the PDF is the plan.
-  Not yet: arcs, blockouts, horizontal pipes, rotated grids within one sheet.
+- Plan pours may include fillets and a constant H:V batter. A section page can carry `section_cut` so the
+  check PDF draws that cut on the section. Horizontal sleeves are a centreline plus a diameter.
+  Not yet: blockouts, or several different bearings on one sheet.
 - Needs a vector PDF (what CAD plots). For a scan, `dims` finds nothing; cite numbers by description instead
   and coverage can't be checked.
 - The overlay check assumes the drawing is to scale; treat its warnings as hints.

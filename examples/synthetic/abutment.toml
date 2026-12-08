@@ -1,0 +1,164 @@
+# Synthetic skewed abutment. Made-up coordinates, N 1000 / E 2000.
+# python examples/make_abutment.py
+# python -m liftdraft check examples/synthetic/abutment.toml
+
+name = "synthetic-abutment"
+
+[sheet]
+file = "abutment.pdf"
+pages = [1, 2]
+page = 1
+scale = "1:50"
+snap = false
+register = [
+  { pdf = [400, 700], at = "FTG.a" },
+  { pdf = [540.153, 268.655], at = "FTG.b" },
+]
+section_cut = { p0 = ["4000*sin(18)+2000*cos(18)", "4000*cos(18)-2000*sin(18)"], p1 = ["4000*sin(18)-2500*cos(18)", "4000*cos(18)+2500*sin(18)"], register = [{ pdf = [80, 460], at = [0, 100000] }, { pdf = [480, 460], at = [4500, 100000] }] }
+
+[site]
+workpoints = [
+  { at = [0, 0], N = 1000.000, E = 2000.000 },
+  { at = [0, 10000], N = 1009.239, E = 2003.827 },
+]
+
+[points]
+WP2 = [0, 10000]
+
+[tolerance]
+dim_mm = 1
+elev_mm = 2
+tie_mm = 5
+
+[[pour]]
+name = "FTG"
+layer = "FTG"
+color = 30
+code = "FTG"
+outline = [
+  { n = "a", x = 0, y = 0 },
+  { n = "b", x = "8000*sin(18)", y = "8000*cos(18)" },
+  { n = "c", x = "8000*sin(18)+5000*sin(333)", y = "8000*cos(18)+5000*cos(333)" },
+  { n = "d", x = "8000*sin(18)+5000*sin(333)+8000*sin(198)", y = "8000*cos(18)+5000*cos(333)+8000*cos(198)" },
+]
+bot = 100.000
+toc = 101.000
+thickness = 1000
+
+[[pour]]
+name = "STEM"
+layer = "STEM"
+color = 4
+code = "STEM"
+outline = [
+  { n = "a", x = 0, y = 0 },
+  { n = "b", x = "8000*sin(18)", y = "8000*cos(18)" },
+  { n = "bi", x = "8000*sin(18)-800*cos(18)", y = "8000*cos(18)+800*sin(18)" },
+  { n = "ai", x = "-800*cos(18)", y = "800*sin(18)" },
+]
+bot = 101.000
+toc = 103.400
+thickness = 2400
+batter = { hv = 0.125, direction = "in" }
+
+[[dim]]
+page = 1
+sheet = "D001"
+value = 8000
+a = "FTG.a"
+b = "FTG.b"
+axis = "aligned"
+
+[[dim]]
+page = 1
+sheet = "D002"
+value = 5000
+a = "FTG.b"
+b = "FTG.c"
+axis = "aligned"
+
+[[angle]]
+page = 1
+sheet = "D003"
+a = "FTG.a"
+vertex = "FTG.b"
+b = "FTG.c"
+value = 135
+
+[[dim]]
+page = 1
+sheet = "D004"
+value = 800
+a = "STEM.a"
+b = "STEM.ai"
+axis = "aligned"
+
+[[tie]]
+page = 1
+sheet = ["D005", "D006"]
+at = "FTG.a"
+N = 1000.000
+E = 2000.000
+
+[[tie]]
+page = 1
+sheet = ["D007", "D008"]
+at = "WP2"
+N = 1009.239
+E = 2003.827
+
+[[elev]]
+page = 2
+sheet = "D001"
+at = "FTG.a"
+pour = "FTG"
+of = "bot"
+value = 100.000
+
+[[elev]]
+page = 2
+sheet = "D002"
+at = "FTG.a"
+pour = "FTG"
+of = "toc"
+value = 101.000
+
+[[elev]]
+page = 2
+sheet = "D003"
+at = "STEM.a"
+pour = "STEM"
+of = "toc"
+value = 103.400
+
+[[dim]]
+page = 2
+sheet = "D004"
+value = 2400
+a = "STEM.bot"
+b = "STEM.toc"
+axis = "z"
+
+[[dim]]
+page = 2
+sheet = "D005"
+value = 1000
+a = "FTG.bot"
+b = "FTG.toc"
+axis = "z"
+
+[[batter]]
+page = 2
+sheet = "D006"
+pour = "STEM"
+value = "1H:8V"
+
+[[ignore]]
+page = 1
+box = [860, 620, 1210, 785]
+reason = "title block"
+
+[[ignore]]
+page = 2
+box = [860, 620, 1210, 785]
+reason = "title block"
