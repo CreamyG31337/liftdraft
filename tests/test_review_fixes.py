@@ -343,3 +343,38 @@ def test_grid_layer_style_and_building_label(tmp_path):
     d = txt.dxf.text_direction.normalize()  # along grids A/B, which run along local +x
     (n0, e0), (n1, e1) = lift.site.to_site(0, 0), lift.site.to_site(1000, 0)
     assert (d.x, d.y) == pytest.approx(((e1 - e0), (n1 - n0)), abs=1e-6)
+
+
+def test_horizontal_sleeve_ends_stand_in_the_wall_face(tmp_path):
+    import math
+
+    import ezdxf
+
+    lift = load(_spec(tmp_path, """
+        [[pour]]
+        name = "W"
+        bot = 99.0
+        toc = 101.0
+        outline = [[0, 0], [4000, 0], [4000, 600], [0, 600]]
+        [[embed]]
+        name = "SLV-1"
+        kind = "sleeve"
+        pour = "W"
+        at = [2000, 0]
+        at_end = [2000, 600]
+        dia = 100
+        cl_z = 100.0
+    """))
+    doc = ezdxf.readfile(outputs.write_dxf(lift, tmp_path / "s.dxf"))
+    rings = [e for e in doc.modelspace().query("POLYLINE") if e.dxf.layer == "LD-EMBED-SLEEVE"]
+    assert len(rings) == 2 and not doc.modelspace().query("CIRCLE")
+    for r in rings:
+        pts = [v.dxf.location for v in r.vertices]
+        cx, cy, cz = (sum(p[i] for p in pts) / len(pts) for i in range(3))
+        assert cz == pytest.approx(100.0, abs=1e-6)
+        assert all(math.dist(p, (cx, cy, cz)) == pytest.approx(0.05, abs=1e-9) for p in pts)
+        assert max(p[2] for p in pts) - min(p[2] for p in pts) == pytest.approx(0.1, abs=1e-3)  # vertical
+        # every point lies in the wall face: no offset along the sleeve axis
+        (n0, e0), (n1, e1) = lift.site.to_site(2000, 0), lift.site.to_site(2000, 600)
+        ax = ((e1 - e0) / 0.6, (n1 - n0) / 0.6)
+        assert all(abs((p[0] - cx) * ax[0] + (p[1] - cy) * ax[1]) < 1e-9 for p in pts)

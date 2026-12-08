@@ -262,8 +262,9 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             E2, N2 = EN(e.x2, e.y2)
             ents = [msp.add_line((E_, N_, z), (E2, N2, z), dxfattribs={"layer": layer, **bylayer})]
             if e.dia:
-                ents.append(msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer}))
-                ents.append(msp.add_circle((E2, N2, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer}))
+                for c in ((E_, N_), (E2, N2)):  # the bore, standing in the wall face at each end
+                    ring = _ring_across((E_, N_), (E2, N2), c, z, e.dia / 2000.0)
+                    ents.append(msp.add_polyline3d(ring, close=True, dxfattribs={"layer": layer, **bylayer}))
             ents.append(msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer}))
             ents.append(msp.add_point((E2, N2, z), dxfattribs={"layer": layer, **bylayer}))
         elif e.dia:
@@ -276,6 +277,19 @@ def write_dxf(lift: Lift, path: Path) -> Path:
     _write_grids(msp, lift, EN, zmin)
     doc.saveas(path)
     return path
+
+
+def _ring_across(a, b, centre, z: float, radius: float, n: int = 24) -> list[tuple[float, float, float]]:
+    """Circle of `radius` m around `centre`, in the vertical plane square to the horizontal axis a -> b.
+
+    Written as a closed 3D polyline (24 chords; sagitta 0.9 mm on a 103 mm bore) so TBC and the data
+    collector draw the hole as it sits in the wall face; a DXF CIRCLE would lie flat.
+    """
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(ux, uy) or 1.0
+    hx, hy = -uy / length, ux / length  # horizontal, across the sleeve
+    return [(centre[0] + radius * math.cos(t) * hx, centre[1] + radius * math.cos(t) * hy, z + radius * math.sin(t))
+            for t in (2 * math.pi * i / n for i in range(n))]
 
 
 def _write_grids(msp, lift: Lift, EN, z: float) -> None:
