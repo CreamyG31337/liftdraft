@@ -99,7 +99,7 @@ class Joint:
 
 @dataclass
 class Ref:
-    """A dimension end: a point, a grid line, or an elevation on a pour (bot / toc)."""
+    """A dimension end: a point, a grid line, a pour elevation (bot / toc), or a named level."""
 
     label: str
     x: float | None
@@ -630,9 +630,15 @@ def load(path: str | Path) -> Lift:
         lift.site = Site(ox, oy, float(o.get("N", 0)), float(o.get("E", 0)), float(s.get("bearing_deg", 0)))
 
     def ref(v, where: str) -> Ref:
-        """'grid:A' / '@A', 'P1.sw', 'F1.bot', 'F1.sw.toc', 'AB-1' (embed), or [x, y]."""
+        """'grid:A' / '@A', 'P1.sw', 'F1.bot', 'F1.sw.toc', 'level:FF', 'AB-1' (embed), or [x, y]."""
         if isinstance(v, str):
             t = v.strip()
+            if t.startswith("level:"):
+                name = t.split(":", 1)[1].strip()
+                if not name or name not in lift.levels:
+                    known = ", ".join(sorted(lift.levels)) or "none"
+                    raise SpecError(f"{where}: unknown level {name!r} (known: {known}; write level:FF)")
+                return Ref(t, None, None, z=lift.levels[name], surface="level")
             if t.startswith("grid:") or (t.startswith("@") and all(c not in t for c in "+-*/ ")):
                 g = t.split(":", 1)[1] if t.startswith("grid:") else t[1:]
                 if g in ctx.gx and g in ctx.gy:
@@ -669,7 +675,8 @@ def load(path: str | Path) -> Lift:
                 except SpecError as err:
                     raise SpecError(f"{where}: {err}") from None
                 return Ref(t, x, y)
-            raise SpecError(f"{where}: can't find {t!r} (use grid:A, P1.sw, F1.bot, F1.sw.toc, an embed name, or [x, y])")
+            raise SpecError(
+                f"{where}: can't find {t!r} (use grid:A, P1.sw, F1.bot, F1.sw.toc, level:FF, an embed name, or [x, y])")
         x, y = _xy(ctx, v, where)
         return Ref(f"({x:.1f}, {y:.1f})", x, y)
 
@@ -838,9 +845,13 @@ def horizontal(pl: Plane) -> bool:
 
 
 def surface_z(lift: Lift, r: Ref) -> float:
-    """Elevation in metres for an F1.bot / F1.sw.toc ref."""
+    """Elevation in metres for an F1.bot / F1.sw.toc ref, or a level:FF ref."""
+    if r.surface == "level":
+        if r.z is None:
+            raise SpecError(f"{r.label} has no elevation")
+        return r.z
     if not r.surface or not r.pour:
-        raise SpecError(f"{r.label} is not an elevation (use F1.bot, F1.toc, or F1.sw.bot)")
+        raise SpecError(f"{r.label} is not an elevation (use F1.bot, F1.toc, F1.sw.bot, or level:FF)")
     p = lift.pour(r.pour)
     plane = p.bot if r.surface == "bot" else p.toc
     if plane is None:

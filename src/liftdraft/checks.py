@@ -42,6 +42,8 @@ class Result:
 
 
 def _coord(r: Ref, axis: str) -> float:
+    if r.surface == "level":
+        raise ValueError(f"{r.label} is an elevation; use axis = 'z'")
     v = r.x if axis == "x" else r.y
     if v is None:
         raise ValueError(f"{r.label} has no {axis} coordinate (it's a grid line in the other direction)")

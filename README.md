@@ -109,7 +109,7 @@ name = "..."
                    color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min
 [[embed]]          name, kind = anchor|sleeve|point, at = [x, y], dia, proj (mm above TOC) | top (m), min_edge,
                    pattern = { nx, ny, dx, dy }  -> names AB-1, AB-2, ...
-[[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "AB-1", or [x, y])
+[[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "level:FF", "AB-1", or [x, y])
                    page = 2   qualifies a bare id when the sheet has more than one page
 [[elev]]           sheet, value, at, of = toc|bot|top|<level>, pour
 [[grade]]          sheet, pour, axis, value (% , + rising toward +axis), note
@@ -129,6 +129,7 @@ the outward offset of those pours (a mud-slab border). It is not a pour, so the 
 
 Plan values are mm in the drawing's grid frame; elevations are metres. Expressions allow `+ - * / ( )`,
 `@grid` and `$var`. On a multi-page sheet a bare `D014` needs `page = 2`, or write `P2:D014` / `S2:D014`.
+A `[levels]` name is also a Z endpoint: `a = "F1.toc"` `b = "level:FF"` `axis = "z"`.
 
 ## Limits (prototype)
 

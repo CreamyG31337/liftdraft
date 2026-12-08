@@ -553,10 +553,18 @@ FF = 102.5
 of = "FF"
 value = 102.5
 sheet = "D003"
+[[dim]]
+a = "P1.toc"
+b = "level:FF"
+value = 1500
 """))
     res = checks.run(lift, {"D001": 100.0, "D002": 1000.0, "D003": 102.5})
     assert all(r.status == "OK" for r in res)
     assert next(r for r in res if "U/S" in r.what).measured == pytest.approx(100.0)
+    ff = next(r for r in res if "level:FF" in r.what)
+    assert ff.measured == pytest.approx(1500)
+    with pytest.raises(SpecError, match="unknown level"):
+        load(_spec(tmp_path, BASE + SQ + "toc = 101\n[levels]\nFF = 102.5\n[[dim]]\naxis = \"z\"\na = \"P1.toc\"\nb = \"level:ZZ\"\nvalue = 1\n"))
     sloped = load(_spec(tmp_path, BASE + SQ + """
 toc = { at = "sw", z = 101.0, grade_x = -1.0 }
 thickness = 1000
