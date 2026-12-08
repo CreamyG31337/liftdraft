@@ -26,6 +26,17 @@ from shapely.geometry import LineString, Polygon
 from .spec import Site
 
 EPS = 1e-9  # mm, well under the 0.001 mm acceptance band
+TRIMBLE_NAME = "TrimbleName"  # TBC reads an object's Name from this XDATA app (one 1000 string)
+
+
+def trimble_name(entity, name: str) -> None:
+    """Name a DXF entity the way TBC exports and imports it: XDATA app TrimbleName, one string."""
+    if not name:
+        return
+    doc = entity.doc
+    if doc is not None and TRIMBLE_NAME not in doc.appids:
+        doc.appids.new(TRIMBLE_NAME)
+    entity.set_xdata(TRIMBLE_NAME, [(1000, str(name)[:255])])
 _JOIN = {"miter": 2, "mitre": 2, "round": 1, "bevel": 3}
 
 
@@ -524,27 +535,31 @@ class Drawing2D:
         for ent in self.entities:
             layer = ensure(getattr(ent, "layer", "") or "LD-LINE")
             if isinstance(ent, Seg):
-                msp.add_line((*EN(ent.a.x, ent.a.y), z), (*EN(ent.b.x, ent.b.y), z),
-                             dxfattribs={"layer": layer, **bylayer})
+                out = msp.add_line((*EN(ent.a.x, ent.a.y), z), (*EN(ent.b.x, ent.b.y), z),
+                                   dxfattribs={"layer": layer, **bylayer})
             elif isinstance(ent, Arc):
                 bulge = ent.bulge
                 e1, n1 = EN(ent.start.x, ent.start.y)
                 e2, n2 = EN(ent.end.x, ent.end.y)
-                msp.add_lwpolyline([(e1, n1, bulge), (e2, n2, 0.0)], format="xyb", close=False,
-                                   dxfattribs={"layer": layer, "elevation": z, **bylayer})
+                out = msp.add_lwpolyline([(e1, n1, bulge), (e2, n2, 0.0)], format="xyb", close=False,
+                                         dxfattribs={"layer": layer, "elevation": z, **bylayer})
             elif isinstance(ent, Polyline2D):
                 pts = []
                 for i, v in enumerate(ent.vertices):
                     east, north = EN(v.x, v.y)
                     bulge = ent.bulges[i] if i < len(ent.bulges) else 0.0
                     pts.append((east, north, bulge))
-                if pts:
-                    msp.add_lwpolyline(pts, format="xyb", close=ent.closed,
-                                       dxfattribs={"layer": layer, "elevation": z, **bylayer})
+                if not pts:
+                    continue
+                out = msp.add_lwpolyline(pts, format="xyb", close=ent.closed,
+                                         dxfattribs={"layer": layer, "elevation": z, **bylayer})
+            else:
+                continue
+            trimble_name(out, getattr(ent, "name", ""))
         for p in self.points.values():
             layer = ensure("LD-STAKE")
             east, north = EN(p.x, p.y)
-            msp.add_point((east, north, z), dxfattribs={"layer": layer, **bylayer})
+            trimble_name(msp.add_point((east, north, z), dxfattribs={"layer": layer, **bylayer}), p.name)
         doc.saveas(path)
         return path
 

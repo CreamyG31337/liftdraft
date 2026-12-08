@@ -263,3 +263,43 @@ def test_dwg_converter_arguments(tmp_path):
     fake = tmp_path / "behin-dwg.exe"
     fake.write_bytes(b"")
     assert cmp._find_dwg_converter(str(fake)) == str(fake)
+
+
+# ---------------------------------------------------------------- TBC names instead of text
+
+
+def test_field_dxf_names_every_object_and_has_no_text(tmp_path):
+    import ezdxf
+
+    from liftdraft import cad
+
+    lift = load(_spec(tmp_path, """
+        [grids.x]
+        1 = 0
+        [grids.y]
+        A = 0
+        [[pour]]
+        name = "FTG-1"
+        bot = 99.0
+        toc = 100.0
+        outline = [{ n = "sw", x = 0, y = 0 }, { n = "se", x = 2000, y = 0 },
+                   { n = "ne", x = 2000, y = 2000 }, { n = "nw", x = 0, y = 2000 }]
+        [[embed]]
+        name = "AB-1"
+        kind = "anchor"
+        at = [1000, 1000]
+        dia = 25
+    """))
+    path = outputs.write_dxf(lift, tmp_path / "f.dxf")
+    doc = ezdxf.readfile(path)
+    ents = list(doc.modelspace())
+    assert not [e for e in ents if e.dxftype() in ("TEXT", "MTEXT")]
+    assert "LD-TEXT" not in doc.layers
+    names = {e.get_xdata(cad.TRIMBLE_NAME)[0].value for e in ents}
+    assert {"FTG-1 U/S", "FTG-1 T/O", "FTG-1.sw VERT", "AB-1", "GRID 1", "GRID A"} <= names
+
+    d = cad.Drawing2D(cad.Frame.from_origin((0, 0), 1000, 2000))
+    d.add(cad.line((0, 0), (1000, 0), name="WALL-E"))
+    d.add_point("WP1", (0, 0))
+    doc = ezdxf.readfile(d.write_dxf(tmp_path / "c.dxf"))
+    assert {e.get_xdata(cad.TRIMBLE_NAME)[0].value for e in doc.modelspace()} == {"WALL-E", "WP1"}

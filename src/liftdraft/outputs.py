@@ -11,6 +11,7 @@ import pymupdf
 from ezdxf.math import bulge_center, bulge_radius
 
 from . import sheet as sh
+from .cad import TRIMBLE_NAME, trimble_name
 from .checks import FAILING, Result, embed_z, sheet_status
 from .spec import Lift, pour_layer_specs
 
@@ -132,12 +133,12 @@ def _sample_bulge_3d(p0, p1, z0, z1, bulge, max_sagitta_m: float = 0.0005):
     return pts
 
 
-def _write_ring_dxf(msp, pts_en, zs, bulges, closed: bool, layer: str, bylayer: dict) -> None:
+def _write_ring_dxf(msp, pts_en, zs, bulges, closed: bool, layer: str, bylayer: dict):
     """Write one ring.
 
     A curve that sits at one elevation is an LWPOLYLINE with the real bulge, so CAD gets
     the arc. A curve that changes elevation is chorded to 0.5 mm sagitta and written as a
-    3D polyline. Straight rings stay 3D polylines, same as before.
+    3D polyline. Straight rings stay 3D polylines, same as before. Returns the entity written.
     """
     if layer not in msp.doc.layers:
         msp.doc.layers.add(layer, color=7)
@@ -149,16 +150,14 @@ def _write_ring_dxf(msp, pts_en, zs, bulges, closed: bool, layer: str, bylayer: 
     use = use[:need]
     curved = any(abs(b) > 1e-12 for b in use)
     if not curved:
-        msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zs)], close=closed,
-                           dxfattribs={"layer": layer, **bylayer})
-        return
+        return msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zs)], close=closed,
+                                  dxfattribs={"layer": layer, **bylayer})
     if zs and max(zs) - min(zs) < 1e-6:
         packed = []
         for i, (east, north) in enumerate(pts_en):
             packed.append((east, north, use[i] if i < len(use) else 0.0))
-        msp.add_lwpolyline(packed, format="xyb", close=closed,
-                           dxfattribs={"layer": layer, "elevation": zs[0], **bylayer})
-        return
+        return msp.add_lwpolyline(packed, format="xyb", close=closed,
+                                  dxfattribs={"layer": layer, "elevation": zs[0], **bylayer})
     pts3 = []
     count = n if closed else n - 1
     for i in range(count):
@@ -167,9 +166,8 @@ def _write_ring_dxf(msp, pts_en, zs, bulges, closed: bool, layer: str, bylayer: 
         pts3.extend(piece if not pts3 else piece[1:])
     if closed and len(pts3) >= 2 and math.hypot(pts3[0][0] - pts3[-1][0], pts3[0][1] - pts3[-1][1]) < 1e-9:
         pts3 = pts3[:-1]
-        msp.add_polyline3d(pts3, close=True, dxfattribs={"layer": layer, **bylayer})
-    else:
-        msp.add_polyline3d(pts3, close=False, dxfattribs={"layer": layer, **bylayer})
+        return msp.add_polyline3d(pts3, close=True, dxfattribs={"layer": layer, **bylayer})
+    return msp.add_polyline3d(pts3, close=False, dxfattribs={"layer": layer, **bylayer})
 
 
 def _aci_layer(doc, name: str, color: int) -> None:
@@ -180,11 +178,13 @@ def _aci_layer(doc, name: str, color: int) -> None:
 
 
 def write_dxf(lift: Lift, path: Path) -> Path:
+    """Field DXF. No TEXT: every object carries its name in TrimbleName (pour + U/S, T/O or VERT)."""
     doc = ezdxf.new("R2013", setup=True)
     doc.header["$INSUNITS"] = 6  # metres
+    doc.appids.new(TRIMBLE_NAME)
     msp = doc.modelspace()
     for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3),
-                        ("LD-GRID", 8), ("LD-TEXT", 7), ("LD-STAKE", 4)]:
+                        ("LD-GRID", 8), ("LD-STAKE", 4)]:
         _aci_layer(doc, name, color)
     for p in lift.pours:
         for lname, color, _role in pour_layer_specs(p):
@@ -215,29 +215,29 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             if role == "vert":
                 pairs = list(zip(p.vertices, p.to_vertices)) if p.to_vertices else None
                 if pairs:
-                    for (_n1, x1, y1), (_n2, x2, y2) in pairs:
-                        msp.add_line((*EN(x1, y1), p.bot.z(x1, y1)), (*EN(x2, y2), p.toc.z(x2, y2)),
-                                     dxfattribs={"layer": lname, **bylayer})
+                    for (n1, x1, y1), (_n2, x2, y2) in pairs:
+                        trimble_name(msp.add_line((*EN(x1, y1), p.bot.z(x1, y1)), (*EN(x2, y2), p.toc.z(x2, y2)),
+                                                  dxfattribs={"layer": lname, **bylayer}), f"{p.name}.{n1} VERT")
                 else:
                     for ring in _rings(p):
-                        for _, x, y in ring:
-                            msp.add_line((*EN(x, y), p.bot.z(x, y)), (*EN(x, y), p.toc.z(x, y)),
-                                         dxfattribs={"layer": lname, **bylayer})
+                        for vn, x, y in ring:
+                            trimble_name(msp.add_line((*EN(x, y), p.bot.z(x, y)), (*EN(x, y), p.toc.z(x, y)),
+                                                      dxfattribs={"layer": lname, **bylayer}), f"{p.name}.{vn} VERT")
             else:
                 bottom = role == "us"
                 rings = [p.to_vertices] if (role == "to" and p.to_vertices) else _rings(p)
-                for ring in rings:
+                what = {"us": "U/S", "to": "T/O"}.get(role, "")
+                for ri, ring in enumerate(rings):
+                    label = " ".join(s for s in (p.name, "HOLE" if ri else "", what) if s)
                     pts_en = [EN(x, y) for _, x, y in ring]
                     zz = [_z(p, x, y, bottom, zmin) for _, x, y in ring]
                     bulges = _ring_bulges(p, ring)
                     if any(abs(b) > 1e-12 for b in bulges):
-                        _write_ring_dxf(msp, pts_en, zz, bulges, True, lname, bylayer)
+                        ent = _write_ring_dxf(msp, pts_en, zz, bulges, True, lname, bylayer)
                     else:
-                        msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zz)], close=True,
-                                           dxfattribs={"layer": lname, **bylayer})
-        c = p.polygon.centroid
-        msp.add_text(p.name, height=0.25, dxfattribs={"layer": "LD-TEXT"}).set_placement(
-            (*EN(c.x, c.y), _z(p, c.x, c.y, False, zmin)))
+                        ent = msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zz)], close=True,
+                                                 dxfattribs={"layer": lname, **bylayer})
+                    trimble_name(ent, label)
     for a in lift.aprons:
         for coords, z, _src in a.parts:
             xy = list(coords)
@@ -245,37 +245,35 @@ def write_dxf(lift: Lift, path: Path) -> Path:
                 xy = xy[:-1]
             if len(xy) < 2:
                 continue
-            msp.add_polyline3d([(*EN(x, y), z) for x, y in xy], close=True,
-                               dxfattribs={"layer": a.layer, **bylayer})
+            trimble_name(msp.add_polyline3d([(*EN(x, y), z) for x, y in xy], close=True,
+                                            dxfattribs={"layer": a.layer, **bylayer}), a.name)
     for e in lift.embeds:
         z = (e.cl_z if e.cl_z is not None else embed_z(lift, e)) or zmin
         layer = {"anchor": "LD-EMBED-ANCHOR", "sleeve": "LD-EMBED-SLEEVE"}.get(e.kind, "LD-EMBED")
         E_, N_ = EN(e.x, e.y)
         if e.x2 is not None:
             E2, N2 = EN(e.x2, e.y2)
-            msp.add_line((E_, N_, z), (E2, N2, z), dxfattribs={"layer": layer, **bylayer})
+            ents = [msp.add_line((E_, N_, z), (E2, N2, z), dxfattribs={"layer": layer, **bylayer})]
             if e.dia:
-                msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer})
-                msp.add_circle((E2, N2, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer})
-            msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer})
-            msp.add_point((E2, N2, z), dxfattribs={"layer": layer, **bylayer})
+                ents.append(msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer}))
+                ents.append(msp.add_circle((E2, N2, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer}))
+            ents.append(msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer}))
+            ents.append(msp.add_point((E2, N2, z), dxfattribs={"layer": layer, **bylayer}))
         elif e.dia:
-            msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer})
-            msp.add_point((E_, N_, z), dxfattribs={"layer": layer})
+            ents = [msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer}),
+                    msp.add_point((E_, N_, z), dxfattribs={"layer": layer})]
         else:
-            msp.add_point((E_, N_, z), dxfattribs={"layer": layer})
-        msp.add_text(e.name, height=0.08, dxfattribs={"layer": "LD-TEXT"}).set_placement(
-            (E_ + 0.05, N_ + 0.05, z))
+            ents = [msp.add_point((E_, N_, z), dxfattribs={"layer": layer})]
+        for ent in ents:
+            trimble_name(ent, e.name)
     xs = [x for p in lift.pours for _, x, _ in p.vertices]
     ys = [y for p in lift.pours for _, _, y in p.vertices]
     if xs:
         x0, x1, y0, y1 = min(xs) - 1000, max(xs) + 1000, min(ys) - 1000, max(ys) + 1000
         for g, x in lift.grids_x.items():
-            msp.add_line((*EN(x, y0), zmin), (*EN(x, y1), zmin), dxfattribs={"layer": "LD-GRID"})
-            msp.add_text(g, height=0.3, dxfattribs={"layer": "LD-GRID"}).set_placement((*EN(x, y1 + 300), zmin))
+            trimble_name(msp.add_line((*EN(x, y0), zmin), (*EN(x, y1), zmin), dxfattribs={"layer": "LD-GRID"}), f"GRID {g}")
         for g, y in lift.grids_y.items():
-            msp.add_line((*EN(x0, y), zmin), (*EN(x1, y), zmin), dxfattribs={"layer": "LD-GRID"})
-            msp.add_text(g, height=0.3, dxfattribs={"layer": "LD-GRID"}).set_placement((*EN(x0 - 600, y), zmin))
+            trimble_name(msp.add_line((*EN(x0, y), zmin), (*EN(x1, y), zmin), dxfattribs={"layer": "LD-GRID"}), f"GRID {g}")
     doc.saveas(path)
     return path
 
