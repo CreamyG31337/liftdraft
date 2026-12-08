@@ -1,6 +1,6 @@
 # liftdraft
 
-Draft simple lift drawings (slabs and pours, expansion joints, anchor bolts, sleeves, sloped top of concrete)
+Draft lift drawings (slabs, stepped foundations, expansion joints, anchor bolts, sleeves, sloped top of concrete)
 from an IFC or lift drawing, and **check every number on the sheet against what was drafted**: the
 highlighter method, done by the computer.
 
@@ -25,8 +25,10 @@ You're done when nothing is red or amber.
 - **Every dimension**, chained and overall. Building from grids and offsets leaves the overall dimensions,
   pour widths and chains as independent closure checks, like a traverse.
 - **Citations:** the number the spec typed is the number printed at that id. This catches misreads and wrong ids.
-- **Top of concrete:** a plane fitted through the cited elevations. With 5 or more observations (4 corners plus a
+- **Top and bottom of concrete:** a plane fitted through the cited elevations. With 5 or more observations (4 corners plus a
   grade), a single wrong elevation is isolated and named. With only 4 it says "one of these is wrong" rather than guess.
+  A pour can also carry a bottom (`bot` or `thickness`). The section sheet then cites that underside, the thickness,
+  and a named level such as finished floor (`level:FF` on a vertical dimension).
 - **The Lego rule:** pours can't overlap, and any gap under 50 mm must be a declared joint of the right width,
   constant along its length. A missed 12.5 mm expansion joint is an error, not a surprise on the next lift.
   With a bottom elevation the test is 3D: pours that only touch in Z are stacked, and a 0 mm touch inside a
@@ -71,11 +73,12 @@ python -m liftdraft check examples/synthetic/foundation.toml
 
 ## Workflow for an agent
 
-1. `dims` the sheet. Look at the labelled PNG **and** the plain sheet. Read every note, detail and section
-   that applies.
-2. Write the spec (see `examples/synthetic/lift2.toml`). Grids first, then pours from grids and edge offsets,
-   embeds, then one `[[dim]]` / `[[elev]]` / `[[grade]]` / `[[given]]` / `[[tie]]` per number on the sheet, each with its
-   `sheet` id. Build the geometry from the fewest numbers, so the rest stay as independent checks.
+1. `dims` the sheet (`--pages 1,2` when a section is on another page). Look at the labelled PNG **and** the plain sheet.
+   Read every note, detail and section that applies.
+2. Write the spec (`examples/synthetic/lift2.toml` for a slab, `examples/synthetic/foundation.toml` for a plan plus a
+   section). Grids first, then pours from grids and edge offsets, embeds, then one `[[dim]]` / `[[elev]]` / `[[grade]]` /
+   `[[given]]` / `[[tie]]` per number on the sheet, each with its `sheet` id. Build the geometry from the fewest numbers,
+   so the rest stay as independent checks.
 3. `check`. Look at the highlighted PNG.
 4. For each red, re-read the sheet. If you misread it, fix the spec. If the **drawing** is wrong (the dimensions don't
    close, an elevation doesn't fit the plane), add `query = "..."` saying what's wrong and what you used. Never
