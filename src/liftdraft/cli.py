@@ -63,7 +63,8 @@ def cmd_check(a) -> int:
     files["DXF (site coords)"] = outputs.write_dxf(lift, out / f"{lift.name}.dxf")
     files["stake points P,N,E,Z,Code"] = outputs.write_csv(lift, out / f"{lift.name}-points.csv")
     try:
-        files["plan PNG of the DXF"] = outputs.render_dxf(files["DXF (site coords)"], out / f"{lift.name}-plan.png")
+        files["plan PNG of the DXF"] = outputs.render_dxf(files["DXF (site coords)"], out / f"{lift.name}-plan.png",
+                                                            paper=getattr(a, "paper", "letter"))
     except Exception as e:  # rendering is a convenience; never block the check on it
         print(f"(plan render skipped: {e})", file=sys.stderr)
     if lift.sheet.file:
@@ -202,6 +203,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("check", help="build the lift from a spec and check it against the sheet")
     p.add_argument("spec")
     p.add_argument("--out")
+    p.add_argument("--paper", choices=("letter", "11x17"), default="letter",
+                   help="page size of the plan PNG, landscape (default letter)")
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("view", help="draw the drafted linework on the sheet (full page or a zoomed crop)")
     p.add_argument("spec")

@@ -454,8 +454,9 @@ def _slice_batter(solid: BatteredSolid, p0: Pt, p1: Pt, station):
     ]
 
 
-def render_section_png(cut: SectionCut, out_png: Path, title: str = "Section") -> Path:
-    """True-scale section. Station and elevation share one scale; elevation ticks read in metres."""
+def render_section_png(cut: SectionCut, out_png: Path, title: str = "Section", paper: str | None = None) -> Path:
+    """True-scale section. Station and elevation share one scale; elevation ticks read in metres.
+    paper: None (11 x 6 in plot), "letter" or "11x17" (landscape page)."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -465,7 +466,7 @@ def render_section_png(cut: SectionCut, out_png: Path, title: str = "Section") -
 
     out_png = Path(out_png)
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(11, 6))
+    fig, ax = plt.subplots(figsize={"letter": (11, 8.5), "11x17": (17, 11)}.get(paper or "", (11, 6)))
     for s0, z0, s1, z1, label in cut.segments:
         ax.plot([s0, s1], [z0 * 1000.0, z1 * 1000.0], color="black", lw=1.0, solid_capstyle="round")
         if abs(z0 - z1) < 1e-4 and abs(s1 - s0) > 1.0:

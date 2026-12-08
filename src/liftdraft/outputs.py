@@ -326,8 +326,11 @@ def _write_grids(msp, lift: Lift, EN, z: float) -> None:
         text(lift.label, (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, 1)
 
 
-def render_dxf(dxf: Path, png: Path) -> Path:
-    """Plan view of a DXF, so the agent (and you) can see what was written."""
+PAPER = {"letter": (11.0, 8.5), "11x17": (17.0, 11.0)}  # landscape, inches
+
+
+def render_dxf(dxf: Path, png: Path, paper: str = "letter") -> Path:
+    """Plan view of a DXF, so the agent (and you) can see what was written. paper: letter | 11x17 (landscape)."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -337,10 +340,10 @@ def render_dxf(dxf: Path, png: Path) -> Path:
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
     doc = ezdxf.readfile(dxf)
-    fig = plt.figure(figsize=(11, 8.5))
+    fig = plt.figure(figsize=PAPER[paper])
     ax = fig.add_axes([0, 0, 1, 1])
     cfg = Configuration(background_policy=BackgroundPolicy.WHITE)
-    Frontend(RenderContext(doc), MatplotlibBackend(ax), config=cfg).draw_layout(doc.modelspace())
+    Frontend(RenderContext(doc), MatplotlibBackend(ax, adjust_figure=False), config=cfg).draw_layout(doc.modelspace())
     ax.set_aspect("equal")
     fig.savefig(png, dpi=200)
     plt.close(fig)
