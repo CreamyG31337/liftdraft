@@ -4,6 +4,8 @@
     python -m liftdraft snap    lift.pdf X Y [--page 1]                 nearest grid intersection (PDF points)
     python -m liftdraft check   lift.toml [--out folder]                build + check + highlighted sheet
     python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z]          two drafters, vertex by vertex
+    python -m liftdraft view    lift.toml [--at P1.sw] [--radius-mm 2000]   overlay drafted linework on the sheet
+    python -m liftdraft inspect lift.toml [--dist A B] [--angle A V B] [--perp P A B]
 """
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import checks, compare as cmp, outputs, sheet as sh
+from . import checks, compare as cmp, outputs, sheet as sh, view
 from .expr import SpecError
 from .spec import load
 
@@ -50,7 +52,8 @@ def cmd_check(a) -> int:
     out = Path(a.out) if a.out else lift.path.parent / f"{lift.path.stem}-out"
     out.mkdir(parents=True, exist_ok=True)
     nums = sh.numbers_for_sheet(lift.sheet) if lift.sheet.file else []
-    results = checks.run(lift, {n.id: n.value for n in nums} if lift.sheet.file else None)
+    results = checks.run(lift, {n.id: n.value for n in nums} if lift.sheet.file else None,
+                         nums if lift.sheet.file else None)
     reg, reg_res = outputs.registration(lift)
     results += reg_res
     if reg is not None:
@@ -97,6 +100,51 @@ def cmd_check(a) -> int:
     return 1 if any(r.status in checks.FAILING for r in results) else 0
 
 
+def _load_or_die(path: str):
+    try:
+        return load(path)
+    except (SpecError, KeyError) as e:
+        print(f"spec problem: {e}", file=sys.stderr)
+        return None
+
+
+def cmd_view(a) -> int:
+    lift = _load_or_die(a.spec)
+    if lift is None:
+        return 2
+    if not lift.sheet.file:
+        print("spec has no sheet file to draw on", file=sys.stderr)
+        return 2
+    reg, _res = outputs.registration(lift)
+    if reg is None:
+        print("need at least two sheet.register points to place the linework", file=sys.stderr)
+        return 2
+    out = Path(a.out) if a.out else lift.path.parent / f"{lift.path.stem}-view.png"
+    page = a.page or lift.sheet.page
+    if a.at:
+        view.render_detail_crop(lift.sheet.file, page, reg, lift, a.at, radius_mm=a.radius_mm, out_png=out,
+                                dpi=a.dpi or 300)
+    else:
+        view.render_overlay(lift.sheet.file, page, reg, lift, out, dpi=a.dpi)
+    print(f"overlay: {out}")
+    return 0
+
+
+def cmd_inspect(a) -> int:
+    lift = _load_or_die(a.spec)
+    if lift is None:
+        return 2
+    if a.dist:
+        print(view.measure(lift, "dist", a.dist))
+    if a.angle:
+        print(view.measure(lift, "angle", a.angle))
+    if a.perp:
+        print(view.measure(lift, "perp", a.perp))
+    if not (a.dist or a.angle or a.perp):
+        print(view.inspect_geometry(lift))
+    return 0
+
+
 def cmd_compare(a) -> int:
     va = cmp.read_vertices(a.a, a.layer_a or a.layer, a.exclude_layer)
     vb = cmp.read_vertices(a.b, a.layer_b or a.layer, a.exclude_layer)
@@ -141,6 +189,20 @@ def main(argv=None) -> int:
     p.add_argument("spec")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("view", help="draw the drafted linework on the sheet (full page or a zoomed crop)")
+    p.add_argument("spec")
+    p.add_argument("--out", help="PNG path")
+    p.add_argument("--at", help="named point to zoom to, e.g. P1.sw")
+    p.add_argument("--radius-mm", type=float, default=2000.0, help="half-width of the crop, local mm")
+    p.add_argument("--dpi", type=int, default=None)
+    p.add_argument("--page", type=int, default=None)
+    p.set_defaults(fn=cmd_view)
+    p = sub.add_parser("inspect", help="list drafted points and measure dist / angle / perp")
+    p.add_argument("spec")
+    p.add_argument("--dist", nargs=2, metavar=("A", "B"))
+    p.add_argument("--angle", nargs=3, metavar=("A", "V", "B"))
+    p.add_argument("--perp", nargs=3, metavar=("P", "A", "B"))
+    p.set_defaults(fn=cmd_inspect)
     p = sub.add_parser("compare", help="vertex-by-vertex comparison of two DXF/CSV files")
     p.add_argument("a")
     p.add_argument("b")

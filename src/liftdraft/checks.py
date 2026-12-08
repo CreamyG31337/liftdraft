@@ -56,8 +56,31 @@ def _status(ok: bool, query: str) -> str:
     return "OK" if ok else "MISMATCH"
 
 
-def run(lift: Lift, sheet_values: dict[str, float] | None = None) -> list[Result]:
-    """All checks. sheet_values = {D-id: number printed on the sheet}, from sheet.numbers()."""
+def apply_ignore_boxes(lift: Lift, numbers) -> None:
+    """Mark sheet ids whose bbox centre sits in an [[ignore]] box. An id already ignored keeps its reason."""
+    boxes = getattr(lift, "ignore_boxes", None) or []
+    if not boxes or not numbers:
+        return
+    for n in numbers:
+        cx = (n.bbox[0] + n.bbox[2]) / 2.0
+        cy = (n.bbox[1] + n.bbox[3]) / 2.0
+        for b in boxes:
+            if b.page is not None and int(b.page) != int(getattr(n, "page", b.page)):
+                continue
+            x0, y0, x1, y1 = b.box
+            if min(x0, x1) <= cx <= max(x0, x1) and min(y0, y1) <= cy <= max(y0, y1):
+                lift.ignore.setdefault(n.id, b.reason or "inside ignore box")
+                break
+
+
+def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) -> list[Result]:
+    """All checks. sheet_values = {D-id: number printed on the sheet}, from sheet.numbers().
+
+    `numbers` is the SheetNumber list. When the spec has [[ignore]] boxes, any number whose
+    centre falls inside is treated as ignored.
+    """
+    if numbers:
+        apply_ignore_boxes(lift, numbers)
     out: list[Result] = []
     sheet_ids = list(sheet_values) if sheet_values is not None else None
 

@@ -217,6 +217,15 @@ class Apron:
 
 
 @dataclass
+class IgnoreRegion:
+    """A PDF-point rectangle. Numbers whose bbox centre falls inside are ignored."""
+
+    box: tuple[float, float, float, float]  # x0, y0, x1, y1
+    page: int | None = None
+    reason: str = ""
+
+
+@dataclass
 class SheetCfg:
     file: Path | None = None
     page: int = 1
@@ -251,6 +260,7 @@ class Lift:
     contacts: list[set[str]] = field(default_factory=list)  # pour-name sets that may touch at 0 mm
     aprons: list[Apron] = field(default_factory=list)
     levels: dict[str, float] = field(default_factory=dict)
+    ignore_boxes: list[IgnoreRegion] = field(default_factory=list)
 
     def pour(self, name: str) -> Pour:
         for p in self.pours:
@@ -747,8 +757,24 @@ def load(path: str | Path) -> Lift:
                                       qualify_ids(g, pages, "given"), g.get("query", ""), unit=gu))
 
     for ig in raw.get("ignore", []):
+        reason = str(ig.get("reason", ""))
+        if "box" in ig:
+            box = ig["box"]
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                raise SpecError("ignore.box must be [x0, y0, x1, y1] in PDF points")
+            try:
+                coords = tuple(float(v) for v in box)
+            except (TypeError, ValueError):
+                raise SpecError(f"ignore.box must be four numbers, got {box!r}") from None
+            page = ig.get("page")
+            if page is not None:
+                try:
+                    page = int(page)
+                except (TypeError, ValueError):
+                    raise SpecError(f"ignore.page must be an integer, got {page!r}") from None
+            lift.ignore_boxes.append(IgnoreRegion(coords, page, reason))
         for sid in qualify_ids(ig, pages, "ignore"):
-            lift.ignore[sid] = ig.get("reason", "")
+            lift.ignore[sid] = reason
 
     for i, a in enumerate(raw.get("apron", [])):
         where = f"apron #{i + 1}"

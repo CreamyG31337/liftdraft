@@ -17,6 +17,20 @@ import pymupdf
 
 _NUM = re.compile(r"(?:^-)?\d[\d,]*(?:\.\d+)?")
 _DIA = re.compile(r"[Ø⌀]\s*(\d+(?:\.\d+)?)")
+_EL_WORD = re.compile(r"^(?:EL\.?|ELEV\.)$", re.IGNORECASE)
+_RADIUS_WORD = re.compile(r"^[Rr]\s*=?\s*(\d+(?:\.\d+)?)\s*(?:mm)?$")
+_ANGLE_WORD = re.compile(r"^(-?\d+(?:\.\d+)?)\s*(?:°|deg)$", re.IGNORECASE)
+_BATTER_WORD = re.compile(r"^(\d+(?:\.\d+)?)\s*H\s*:\s*(\d+(?:\.\d+)?)\s*V$", re.IGNORECASE)
+_RATIO_WORD = re.compile(r"^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$")
+_COMPOUND = re.compile(r"^(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)(?:\s*mm)?$")
+_ELEV_DEC = re.compile(r"^-?\d{2,}\.\d{2,3}m?$", re.IGNORECASE)
+_THOUSANDS_HEAD = re.compile(r"^\d{1,3}$")
+_THOUSANDS_TAIL = re.compile(r"^\d{3}$")
+_CODE_WORD = (
+    re.compile(r"^[A-Za-z]{2,}(?:-[A-Za-z]{2,})+-\d+$"),  # AB-CD-0015
+    re.compile(r"^[A-Za-z]+\d{4,}-[A-Za-z]+$"),  # APRIL2026-BLDG
+    re.compile(r"^[A-Za-z]{2,}-\d{2,}$"),  # SK-03
+)
 
 
 @dataclass
@@ -24,46 +38,166 @@ class SheetNumber:
     id: str
     text: str
     value: float
-    kind: str  # dim | elev | grade | dia | number
+    kind: str  # dim | elev | grade | dia | number | radius | angle | batter | code
     bbox: tuple[float, float, float, float]  # PDF points, y down
     vertical: bool
     page: int = 1
 
 
 def _kind(text: str, value: float) -> str:
-    t = text.upper()
+    """Classify one token. Newer kinds (radius, angle, batter, code, 2-decimal elev) win when they match."""
+    t = text.upper().strip()
     if "%" in t:
         return "grade"
-    if "Ø" in t or "DIA" in t or "⌀" in t:
+    if "Ø" in text or "DIA" in t or "⌀" in text:
         return "dia"
-    if t.startswith("EL") or re.fullmatch(r"-?\d{2,4}\.\d{3}", text.replace(",", "")):
+    if _RADIUS_WORD.match(text):
+        return "radius"
+    if _ANGLE_WORD.match(text) or t.endswith("°") or t.endswith(" DEG"):
+        return "angle"
+    if _BATTER_WORD.match(text):
+        return "batter"
+    if _ELEV_DEC.match(text) or t.startswith("EL") or re.fullmatch(r"-?\d{2,4}\.\d{3}", text.replace(",", "")):
         return "elev"
+    if any(p.match(text) for p in _CODE_WORD):
+        return "code"
     return "dim" if value >= 1 else "number"
 
 
+def _number_in(word: str) -> float | None:
+    nm = _DIA.search(word) or _NUM.search(word)
+    if not nm:
+        return None
+    raw = nm.group(1) if nm.re is _DIA else nm.group(0)
+    try:
+        return float(raw.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _gap(a, b) -> float:
+    """Clear space between two word boxes, along the axis they are separated on.
+
+    Words on one baseline overlap in y, so the gap is the horizontal space. Stacked
+    words overlap in x, so the gap is the vertical space. A small negative value
+    means the boxes touch or slightly overlap.
+    """
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    y_overlap = min(ay1, by1) - max(ay0, by0)
+    x_overlap = min(ax1, bx1) - max(ax0, bx0)
+    if y_overlap >= -1.0:
+        return (bx0 - ax1) if bx0 >= ax0 else (ax0 - bx1)
+    if x_overlap >= -1.0:
+        return (by0 - ay1) if by0 >= ay0 else (ay0 - by1)
+    dx = max(0.0, max(ax0, bx0) - min(ax1, bx1))
+    dy = max(0.0, max(ay0, by0) - min(ay1, by1))
+    return max(dx, dy)
+
+
 def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
-    """Every word on the page containing a number, numbered D001.. top-to-bottom, left-to-right."""
+    """Every number on the page, numbered D001.. top-to-bottom, left-to-right.
+
+    Words on the same line that sit within 0.6 of a font height are read together, so
+    `4 250` is one dimension, `EL. 104.50` is an elevation, and `1520x1520mm` is two.
+    A plain number is classified the same way as before, so an existing sheet keeps its D-ids.
+    """
     doc = pymupdf.open(pdf)
     pg = doc[page - 1]
-    lines = []  # (rect, vertical)
+    line_dirs = []  # (rect, vertical)
     for block in pg.get_text("dict")["blocks"]:
         for line in block.get("lines", []):
-            lines.append((pymupdf.Rect(line["bbox"]), abs(line["dir"][0]) < 0.5))
-    out: list[SheetNumber] = []
-    for x0, y0, x1, y1, word, *_ in pg.get_text("words"):
-        nm = _DIA.search(word) or _NUM.search(word)
-        if not nm:
-            continue
-        try:
-            val = float((nm.group(1) if nm.re is _DIA else nm.group(0)).replace(",", ""))
-        except ValueError:
-            continue
+            line_dirs.append((pymupdf.Rect(line["bbox"]), abs(line["dir"][0]) < 0.5))
+    words = []
+    for x0, y0, x1, y1, word, block_no, line_no, word_no in pg.get_text("words"):
+        words.append((block_no, line_no, word_no, word, (x0, y0, x1, y1)))
+    words.sort(key=lambda w: (w[0], w[1], w[2]))
+
+    def vertical_of(bbox) -> bool:
+        x0, y0, x1, y1 = bbox
         c = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
-        vertical = next((v for r, v in lines if r.contains(c)), (y1 - y0) > (x1 - x0))
-        out.append(SheetNumber("", word, val, _kind(word, val), (x0, y0, x1, y1), vertical, page))
+        return next((v for r, v in line_dirs if r.contains(c)), (y1 - y0) > (x1 - x0))
+
+    def emit(text, value, bbox, kind=None):
+        out.append(SheetNumber("", text, float(value), kind or _kind(text, float(value)), bbox, vertical_of(bbox), page))
+
+    out: list[SheetNumber] = []
+    i = 0
+    while i < len(words):
+        _b, line_no, _wn, word, bbox = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) and words[i + 1][1] == line_no and words[i + 1][0] == words[i][0] else None
+        size = max(bbox[3] - bbox[1], bbox[2] - bbox[0], 1.0)
+        close = nxt is not None and _gap(bbox, nxt[4]) <= 0.6 * size
+
+        comp = _COMPOUND.match(word.replace(" ", ""))
+        if comp:
+            v1, v2 = float(comp.group(1)), float(comp.group(2))
+            x0, y0, x1, y1 = bbox
+            frac = max(word.lower().find("x"), word.find("×"))
+            frac = (frac + 0.5) / max(len(word), 1)
+            split = x0 + (x1 - x0) * frac
+            emit(comp.group(1), v1, (x0, y0, split, y1), "dim")
+            emit(comp.group(2), v2, (split, y0, x1, y1), "dim")
+            i += 1
+            continue
+
+        rad = _RADIUS_WORD.match(word)
+        if rad:
+            emit(word, float(rad.group(1)), bbox, "radius")
+            i += 1
+            continue
+        if close and re.fullmatch(r"[Rr]=?", word) and _number_in(nxt[3]) is not None and _RADIUS_WORD.match(word + nxt[3]):
+            emit(f"{word} {nxt[3]}", _number_in(nxt[3]), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "radius")
+            i += 2
+            continue
+
+        ang = _ANGLE_WORD.match(word)
+        if ang:
+            emit(word, float(ang.group(1)), bbox, "angle")
+            i += 1
+            continue
+        if close and _number_in(word) is not None and nxt[3].strip().upper() in {"DEG", "°"}:
+            emit(f"{word} {nxt[3]}", _number_in(word), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "angle")
+            i += 2
+            continue
+
+        bat = _BATTER_WORD.match(word)
+        if bat:
+            h, v = float(bat.group(1)), float(bat.group(2))
+            emit(word, h / v if v else 0.0, bbox, "batter")
+            i += 1
+            continue
+        ratio = _RATIO_WORD.match(word)
+        prev = words[i - 1] if i > 0 and words[i - 1][1] == line_no and words[i - 1][0] == words[i][0] else None
+        prev_tag = (prev[3].upper() if prev else "")
+        next_tag = (nxt[3].upper() if close else "")
+        scale_near = prev_tag.startswith("SCALE") or next_tag.startswith("SCALE") or "SCALE" in prev_tag
+        if ratio and not scale_near and (prev_tag in {"H", "V", "HV", "BATTER"} or next_tag in {"H", "V", "HV", "BATTER", "H:V"}):
+            h, v = float(ratio.group(1)), float(ratio.group(2))
+            emit(word, h / v if v else 0.0, bbox, "batter")
+            i += 1
+            continue
+
+        if (close and _THOUSANDS_HEAD.match(word) and _THOUSANDS_TAIL.match(nxt[3])
+                and _gap(bbox, nxt[4]) <= 0.6 * size and _gap(bbox, nxt[4]) >= -1.0):
+            emit(f"{word} {nxt[3]}", float(word + nxt[3]),
+                 (bbox[0], min(bbox[1], nxt[4][1]), nxt[4][2], max(bbox[3], nxt[4][3])), "dim")
+            i += 2
+            continue
+
+        val = _number_in(word)
+        if val is None:
+            i += 1
+            continue
+        kind = _kind(word, val)
+        if prev is not None and _EL_WORD.match(prev[3]) and _gap(prev[4], bbox) <= 0.6 * max(size, 1):
+            kind = "elev"
+        emit(word, val, bbox, kind)
+        i += 1
+
     out.sort(key=lambda n: (round(n.bbox[1] / 4), n.bbox[0]))
-    for i, n in enumerate(out, 1):
-        n.id = f"D{i:03d}"
+    for n_i, n in enumerate(out, 1):
+        n.id = f"D{n_i:03d}"
     return out
 
 
