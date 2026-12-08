@@ -146,6 +146,20 @@ def cmd_inspect(a) -> int:
 
 
 def cmd_compare(a) -> int:
+    if a.mode == "edges":
+        ea = cmp.read_edges(a.a, a.layer_a or a.layer, a.exclude_layer)
+        eb = cmp.read_edges(a.b, a.layer_b or a.layer, a.exclude_layer)
+        tol = a.tol_mm / 1000
+        summary = cmp.compare_edges(ea, eb, tol=tol, ztol=(a.ztol_mm / 1000) if a.z else None,
+                                    sample_step=a.sample_step)
+        out = Path(a.out) if a.out else Path(a.a).with_name(Path(a.a).stem + "-vs-" + Path(a.b).stem)
+        out.mkdir(parents=True, exist_ok=True)
+        cmp.write_edges(summary, out / "compare-edges.csv", out / "compare-markers.dxf")
+        print(f"edges: max A->B {summary.max_a_to_b_mm:.2f} mm, max B->A {summary.max_b_to_a_mm:.2f} mm, "
+              f"p95 {summary.p95_mm:.2f} mm, {summary.pct_within_tol:.1f}% within {a.tol_mm:g} mm")
+        print(f"details: {out / 'compare-edges.csv'}  markers: {out / 'compare-markers.dxf'}")
+        limit = a.tol_mm
+        return 0 if summary.max_a_to_b_mm <= limit + 1e-6 and summary.max_b_to_a_mm <= limit + 1e-6 else 1
     va = cmp.read_vertices(a.a, a.layer_a or a.layer, a.exclude_layer)
     vb = cmp.read_vertices(a.b, a.layer_b or a.layer, a.exclude_layer)
     tol = a.tol_mm / 1000
@@ -206,6 +220,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("compare", help="vertex-by-vertex comparison of two DXF/CSV files")
     p.add_argument("a")
     p.add_argument("b")
+    p.add_argument("--mode", choices=("vertices", "edges"), default="vertices",
+                   help="vertices matches corners; edges measures point-to-line distance")
+    p.add_argument("--sample-step", type=float, default=0.05, help="edge sample spacing, metres")
     p.add_argument("--tol-mm", type=float, default=1.0)
     p.add_argument("--z", action="store_true", help="also compare elevations")
     p.add_argument("--ztol-mm", type=float, default=1.0)

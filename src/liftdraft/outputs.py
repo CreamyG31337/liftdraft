@@ -48,15 +48,27 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
                     stem = p.code or p.name
                     rows.append((n, N, E, p.bot.z(x, y), f"{p.name}.{vn} {stem}-US"))
                     n += 1
-                    zt = p.toc.z(x, y) if p.toc else None
-                    rows.append((n, N, E, zt, f"{p.name}.{vn} {stem}-TO"))
-                    n += 1
+                    if not p.to_vertices:
+                        zt = p.toc.z(x, y) if p.toc else None
+                        rows.append((n, N, E, zt, f"{p.name}.{vn} {stem}-TO"))
+                        n += 1
+        if p.to_vertices:
+            stem = p.code or p.name
+            for vn, x, y in p.to_vertices:
+                N, E = lift.site.to_site(x, y)
+                zt = p.toc.z(x, y) if p.toc else None
+                rows.append((n, N, E, zt, f"{p.name}.{vn} {stem}-TO"))
+                n += 1
     for e in lift.embeds:
         N, E = lift.site.to_site(e.x, e.y)
-        z = embed_z(lift, e)
+        z = e.cl_z if e.cl_z is not None else embed_z(lift, e)
         label = {"anchor": "AB", "sleeve": "SLV"}.get(e.kind, e.kind.upper())
         rows.append((n, N, E, z, f"{e.name} {label}" + (f" D{e.dia:g}" if e.dia else "")))
         n += 1
+        if e.x2 is not None:
+            N2, E2 = lift.site.to_site(e.x2, e.y2)
+            rows.append((n, N2, E2, z, f"{e.name}-END {label}" + (f" D{e.dia:g}" if e.dia else "")))
+            n += 1
     for a in lift.aprons:
         if not a.stake:
             continue
@@ -201,13 +213,20 @@ def write_dxf(lift: Lift, path: Path) -> Path:
         specs = pour_layer_specs(p)
         for lname, _color, role in specs:
             if role == "vert":
-                for ring in _rings(p):
-                    for _, x, y in ring:
-                        msp.add_line((*EN(x, y), p.bot.z(x, y)), (*EN(x, y), p.toc.z(x, y)),
+                pairs = list(zip(p.vertices, p.to_vertices)) if p.to_vertices else None
+                if pairs:
+                    for (_n1, x1, y1), (_n2, x2, y2) in pairs:
+                        msp.add_line((*EN(x1, y1), p.bot.z(x1, y1)), (*EN(x2, y2), p.toc.z(x2, y2)),
                                      dxfattribs={"layer": lname, **bylayer})
+                else:
+                    for ring in _rings(p):
+                        for _, x, y in ring:
+                            msp.add_line((*EN(x, y), p.bot.z(x, y)), (*EN(x, y), p.toc.z(x, y)),
+                                         dxfattribs={"layer": lname, **bylayer})
             else:
                 bottom = role == "us"
-                for ring in _rings(p):
+                rings = [p.to_vertices] if (role == "to" and p.to_vertices) else _rings(p)
+                for ring in rings:
                     pts_en = [EN(x, y) for _, x, y in ring]
                     zz = [_z(p, x, y, bottom, zmin) for _, x, y in ring]
                     bulges = _ring_bulges(p, ring)
@@ -229,12 +248,22 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             msp.add_polyline3d([(*EN(x, y), z) for x, y in xy], close=True,
                                dxfattribs={"layer": a.layer, **bylayer})
     for e in lift.embeds:
-        z = embed_z(lift, e) or zmin
+        z = (e.cl_z if e.cl_z is not None else embed_z(lift, e)) or zmin
         layer = {"anchor": "LD-EMBED-ANCHOR", "sleeve": "LD-EMBED-SLEEVE"}.get(e.kind, "LD-EMBED")
         E_, N_ = EN(e.x, e.y)
-        if e.dia:
+        if e.x2 is not None:
+            E2, N2 = EN(e.x2, e.y2)
+            msp.add_line((E_, N_, z), (E2, N2, z), dxfattribs={"layer": layer, **bylayer})
+            if e.dia:
+                msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer})
+                msp.add_circle((E2, N2, z), e.dia / 2000.0, dxfattribs={"layer": layer, **bylayer})
+            msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer})
+            msp.add_point((E2, N2, z), dxfattribs={"layer": layer, **bylayer})
+        elif e.dia:
             msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer})
-        msp.add_point((E_, N_, z), dxfattribs={"layer": layer})
+            msp.add_point((E_, N_, z), dxfattribs={"layer": layer})
+        else:
+            msp.add_point((E_, N_, z), dxfattribs={"layer": layer})
         msp.add_text(e.name, height=0.08, dxfattribs={"layer": "LD-TEXT"}).set_placement(
             (E_ + 0.05, N_ + 0.05, z))
     xs = [x for p in lift.pours for _, x, _ in p.vertices]
@@ -401,9 +430,11 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         a.set_info(title=f"liftdraft {status}", content=f"{sid} {n.text}\n" + "\n".join(detail.get(sid, [])))
         a.update(opacity=0.45)
 
-    if reg is not None and plan_i is not None:
+    wants_overlay = (reg is not None and plan_i is not None) or any(
+        getattr(sp, "section_cut", None) for sp in (lift.sheet.pages or []))
+    ocg = doc.add_ocg("LIFTDRAFT DRAFTED LINEWORK", on=True) if wants_overlay and doc.page_count else None
+    if reg is not None and plan_i is not None and ocg is not None:
         pg = doc[plan_i]
-        ocg = doc.add_ocg("LIFTDRAFT DRAFTED LINEWORK", on=True)
         shape = pg.new_shape()
         for p in lift.pours:
             pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in p.vertices]
@@ -412,12 +443,57 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
             c = pymupdf.Point(*reg.to_pdf(e.x, e.y))
             rad = max(e.dia / 2 * reg.pt_per_mm, 1.2)
             shape.draw_circle(c, rad)
+            if e.x2 is not None:
+                c2 = pymupdf.Point(*reg.to_pdf(e.x2, e.y2))
+                shape.draw_line(c, c2)
+                shape.draw_circle(c2, rad)
         shape.finish(color=OVERLAY, width=0.5, oc=ocg)
         shape.commit()
+    if ocg is not None:
+        _overlay_sections(doc, index, lift, ocg)
 
     _summary_pages(doc, lift, results)
     doc.save(path, garbage=3, deflate=True)
     return path
+
+
+def _overlay_sections(doc, index, lift: Lift, ocg) -> None:
+    """Draw a live section cut on any sheet page that carries section_cut."""
+    from .cad import Pt
+    from .cad3d import _section_mapper, cut_section
+
+    for sp in lift.sheet.pages or []:
+        sc = getattr(sp, "section_cut", None)
+        if not sc or not sc.get("register"):
+            continue
+        f = sp.file or lift.sheet.file
+        if f is None:
+            continue
+        key = (str(f), sp.page)
+        if key not in index:
+            continue
+        pg = doc[index[key]]
+        sleeves = []
+        try:
+            from .cad3d import HorizontalEmbed
+            for e in lift.embeds:
+                if e.x2 is None or e.cl_z is None:
+                    continue
+                sleeves.append(HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z, e.dia))
+        except Exception:
+            sleeves = []
+        cut = cut_section(lift.pours, Pt(*sc["p0"]), Pt(*sc["p1"]), sleeves)
+        mapper, exag, scale_h = _section_mapper(sc["register"])
+        shape = pg.new_shape()
+        for s0, z0, s1, z1, _lab in cut.segments:
+            shape.draw_line(pymupdf.Point(*mapper(s0, z0)), pymupdf.Point(*mapper(s1, z1)))
+        for s, z, radius, _name in cut.circles:
+            shape.draw_circle(pymupdf.Point(*mapper(s, z)), max(radius * abs(scale_h), 0.8))
+        shape.finish(color=OVERLAY, width=0.7, oc=ocg)
+        shape.commit()
+        if exag is not None and abs(exag - 1.0) > 0.02:
+            pg.insert_text((24, 36), f"vertical exaggeration {exag:.2f}", fontsize=7,
+                           fontname="helv", color=OVERLAY)
 
 
 def _summary_pages(doc, lift: Lift, results: list[Result]):

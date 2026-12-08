@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 from shapely.geometry import Point
 
+from .cad import Pt, angle_deg
+from .cad3d import HorizontalEmbed
 from .spec import Lift, Ref, pour_at, surface_z
 from .expr import SpecError
 
@@ -181,6 +183,37 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
                           f"{g.attr} of {g.embed}", g.value / gscale, None if m is None else m / gscale, g.unit,
                           g.sheet, g.query))
 
+    # ---- two workpoints: the distance on the sheet against the distance on the ground
+    if lift.workpoint_closure_mm is not None:
+        d = lift.workpoint_closure_mm
+        out.append(Result("tie", "OK" if abs(d) <= lift.tie_tol_mm else "MISMATCH", "workpoint distance",
+                          0.0, d, "mm", [], f"closure {d:.2f} mm, tolerance {lift.tie_tol_mm:g} mm"))
+
+    # ---- angles, radii, batters cited off the sheet
+    for ang in lift.angles:
+        try:
+            m = angle_deg(Pt(ang.a.x, ang.a.y), Pt(ang.vertex.x, ang.vertex.y), Pt(ang.b.x, ang.b.y))
+        except (TypeError, ValueError) as e:
+            out.append(Result("angle", "ERROR", f"angle at {ang.vertex.label}", ang.value, None, "deg", ang.sheet, str(e)))
+            continue
+        out.append(Result("angle", _status(abs(m - ang.value) <= ang.tol, ang.query),
+                          f"angle at {ang.vertex.label}", ang.value, m, "deg", ang.sheet, ang.query))
+    for rd in lift.radii:
+        m = _radius_mm(lift, rd)
+        scale = 1000.0 if rd.unit == "m" else 1.0
+        if m is None:
+            out.append(Result("radius", "ERROR", f"radius of {rd.pour or rd.arc}", rd.value / scale, None, rd.unit,
+                              rd.sheet, "no fillet or bulge on this pour"))
+        else:
+            out.append(Result("radius", _status(abs(m - rd.value) <= rd.tol, rd.query),
+                              f"radius of {rd.pour or rd.arc or ''} {rd.corner or ''}".strip(),
+                              rd.value / scale, m / scale, rd.unit, rd.sheet, rd.query))
+    for bt in lift.batters:
+        p = lift.pour(bt.pour)
+        m = p.batter_hv
+        out.append(Result("batter", _status(m is not None and abs(m - bt.value) <= bt.tol, bt.query),
+                          f"batter of {bt.pour}", bt.value, m, "H/V", bt.sheet, bt.query))
+
     # ---- ties to site coordinates
     for t in lift.ties:
         N, E = lift.site.to_site(t.at.x, t.at.y)
@@ -250,6 +283,9 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
 
     # ---- embeds: inside concrete, clear of edges and each other
     for e in lift.embeds:
+        if e.x2 is not None:
+            _check_horizontal(lift, e, out)
+            continue
         p = lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y)
         pt = Point(e.x, e.y)
         if p is None or not p.polygon.buffer(0.5).contains(pt):
@@ -261,13 +297,21 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
             out.append(Result("embed", "ERROR", f"{e.name} edge distance", e.min_edge, clear, "mm", [],
                               "closer to the edge than allowed"))
     for e, f in itertools.combinations(lift.embeds, 2):
+        if e.x2 is not None or f.x2 is not None:
+            continue
         d = math.hypot(e.x - f.x, e.y - f.y)
         if d < (e.dia + f.dia) / 2:
             out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", None, d, "mm"))
+    horiz = [e for e in lift.embeds if e.x2 is not None]
+    for e, f in itertools.combinations(horiz, 2):
+        gap = _as_sleeve(e).clearance_to_embed(_as_sleeve(f))
+        if gap < -0.5:
+            out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", 0.0, gap, "mm"))
 
     # ---- citations: the number the spec typed is the number printed at that id
     if sheet_values is not None:
-        cites = [(r, r.expected) for r in out if r.kind in ("dim", "elev", "grade", "joint", "given", "apron")]
+        cites = [(r, r.expected) for r in out if r.kind in
+                 ("dim", "elev", "grade", "joint", "given", "apron", "angle", "radius", "batter")]
         cites += [(Result("tie", "", t.at.label, sheet=t.sheet), (t.N, t.E)) for t in lift.ties]
         for r, want in cites:
             wants = want if isinstance(want, tuple) else (want,)
@@ -385,3 +429,49 @@ def _embed_z(lift: Lift, e) -> float | None:
 
 
 embed_z = _embed_z
+
+
+def _as_sleeve(e) -> HorizontalEmbed:
+    return HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z if e.cl_z is not None else 0.0, e.dia, "LD-EMBED-SLEEVE")
+
+
+def _check_horizontal(lift: Lift, e, out: list[Result]) -> None:
+    from shapely.geometry import LineString
+    p = lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y)
+    centre = LineString([(e.x, e.y), (e.x2, e.y2)])
+    if p is None or not p.polygon.buffer(0.5).covers(centre):
+        out.append(Result("embed", "ERROR", f"{e.name} is not inside {'pour ' + e.pour if e.pour else 'any pour'}",
+                          note="horizontal sleeve leaves the concrete"))
+        return
+    clear = p.polygon.boundary.distance(centre) - e.dia / 2
+    if e.min_edge and clear < e.min_edge - 0.5:
+        out.append(Result("embed", "ERROR", f"{e.name} edge distance", e.min_edge, clear, "mm", [],
+                          "closer to the edge than allowed"))
+    if p.toc is not None and p.bot is not None and e.cl_z is not None:
+        top = (p.toc.z(e.x, e.y) - e.cl_z) * 1000.0 - e.dia / 2
+        bot = (e.cl_z - p.bot.z(e.x, e.y)) * 1000.0 - e.dia / 2
+        if top < -0.5 or bot < -0.5:
+            out.append(Result("embed", "ERROR", f"{e.name} vertical cover", 0.0, min(top, bot), "mm", [],
+                              "sleeve cuts the top or the bottom of the pour"))
+
+
+def _radius_mm(lift: Lift, rd) -> float | None:
+    if rd.arc and rd.arc in lift.points:
+        return None
+    if not rd.pour:
+        return None
+    p = lift.pour(rd.pour)
+    info = list(p.fillets or [])
+    if rd.corner:
+        info = [f for f in info if f.get("corner") == rd.corner]
+    if len(info) == 1:
+        return float(info[0]["radius"])
+    # a bulge typed on a vertex, with no fillet expansion
+    from ezdxf.math import bulge_radius
+    for i, bulge in enumerate(p.bulges or []):
+        if abs(bulge) < 1e-12:
+            continue
+        a = p.vertices[i]
+        b = p.vertices[(i + 1) % len(p.vertices)]
+        return abs(float(bulge_radius((a[1], a[2]), (b[1], b[2]), bulge)))
+    return None

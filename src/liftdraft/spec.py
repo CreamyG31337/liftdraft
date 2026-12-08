@@ -9,6 +9,7 @@ came off the sheet. Code computes the geometry; nobody types coordinates.
 from __future__ import annotations
 
 import math
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,13 +56,23 @@ class Pour:
     color: int | None = None  # ACI 1..255; None keeps the default for that layer
     code: str = ""  # stake-code stem when a bottom exists (FTG-US / FTG-TO)
     group: str = ""  # shared group may meet at 0 mm (monolithic / stepped)
+    bulges: list[float] = field(default_factory=list)  # DXF bulge leaving each outline vertex
+    extras: dict[str, tuple[float, float]] = field(default_factory=dict)  # v_pc, v_center, ...
+    fillets: list = field(default_factory=list)  # {corner, radius, center}
+    to_vertices: list | None = None  # battered top outline, local mm
+    batter_hv: float | None = None
+    batter_direction: str = "in"
 
     @property
     def polygon(self) -> Polygon:
-        return Polygon(
-            [(x, y) for _, x, y in self.vertices],
-            [[(x, y) for _, x, y in h] for h in self.holes],
-        )
+        holes = [[(x, y) for _, x, y in h] for h in self.holes]
+        if not any(abs(b) > 1e-12 for b in (self.bulges or [])):
+            return Polygon([(x, y) for _, x, y in self.vertices], holes)
+        from .cad import Polyline2D, Pt
+        shell = Polyline2D([Pt(x, y) for _, x, y in self.vertices], list(self.bulges), True).to_shapely(0.5)
+        if holes:
+            return Polygon(list(shell.exterior.coords), holes)
+        return shell
 
     def vertex(self, name: str) -> tuple[float, float]:
         for n, x, y in self.vertices:
@@ -69,6 +80,12 @@ class Pour:
                 return x, y
         for h in self.holes:
             for n, x, y in h:
+                if n == name:
+                    return x, y
+        if name in self.extras:
+            return self.extras[name]
+        if self.to_vertices:
+            for n, x, y in self.to_vertices:
                 if n == name:
                     return x, y
         raise SpecError(f"pour {self.name} has no vertex {name!r} (has {', '.join(n for n, _, _ in self.vertices)})")
@@ -86,6 +103,10 @@ class Embed:
     min_edge: float = 0.0
     pour: str | None = None
     group: str = ""
+    x2: float | None = None  # far end of a horizontal sleeve
+    y2: float | None = None
+    cl_z: float | None = None
+    invert: float | None = None
 
 
 @dataclass
@@ -169,6 +190,38 @@ class TieCheck:
 
 
 @dataclass
+class AngleCheck:
+    value: float  # degrees
+    a: Ref
+    vertex: Ref
+    b: Ref
+    sheet: list[str]
+    tol: float = 0.05
+    query: str = ""
+
+
+@dataclass
+class RadiusCheck:
+    value: float  # millimetres, after the unit scale
+    pour: str | None
+    corner: str | None
+    arc: str | None
+    sheet: list[str]
+    tol: float
+    query: str = ""
+    unit: str = "mm"
+
+
+@dataclass
+class BatterCheck:
+    value: float  # horizontal per vertical (1H:8V is 0.125)
+    pour: str
+    sheet: list[str]
+    tol: float = 0.005
+    query: str = ""
+
+
+@dataclass
 class Site:
     ox: float = 0.0
     oy: float = 0.0
@@ -194,6 +247,7 @@ class SheetPage:
     file: Path | None = None
     scale: str = ""
     register: list[tuple[tuple[float, float], tuple[float, float]]] = field(default_factory=list)
+    section_cut: dict | None = None
 
 
 @dataclass
@@ -261,6 +315,12 @@ class Lift:
     aprons: list[Apron] = field(default_factory=list)
     levels: dict[str, float] = field(default_factory=dict)
     ignore_boxes: list[IgnoreRegion] = field(default_factory=list)
+    points: dict[str, tuple[float, float]] = field(default_factory=dict)
+    workpoint_closure_mm: float | None = None
+    tie_tol_mm: float = 5.0
+    angles: list[AngleCheck] = field(default_factory=list)
+    radii: list[RadiusCheck] = field(default_factory=list)
+    batters: list[BatterCheck] = field(default_factory=list)
 
     def pour(self, name: str) -> Pour:
         for p in self.pours:
@@ -384,7 +444,7 @@ def _sheet_units_of(kind: str, entries: list) -> str:
 def _sheet_specs(kind: str, entries: list) -> list[dict]:
     """Page descriptors before register points are resolved (that needs pours)."""
     if kind == "none":
-        return [{"page": 1, "id": "", "file": None, "scale": "", "register": [], "snap": True}]
+        return [{"page": 1, "id": "", "file": None, "scale": "", "register": [], "snap": True, "section_cut": None}]
     if kind == "table":
         sh = entries[0]
         pages = sh.get("pages")
@@ -401,6 +461,7 @@ def _sheet_specs(kind: str, entries: list) -> list[dict]:
                 "scale": str(sh.get("scale", "")) if n == primary else "",
                 "register": list(sh.get("register", [])) if n == primary else [],
                 "snap": bool(sh.get("snap", True)),
+                "section_cut": sh.get("section_cut") if (not multi or n != primary) else None,
             } for n in nums]
         return [{
             "page": primary,
@@ -409,6 +470,7 @@ def _sheet_specs(kind: str, entries: list) -> list[dict]:
             "scale": str(sh.get("scale", "")),
             "register": list(sh.get("register", [])),
             "snap": bool(sh.get("snap", True)),
+            "section_cut": sh.get("section_cut"),
         }]
     specs = []
     reg = 0
@@ -425,6 +487,7 @@ def _sheet_specs(kind: str, entries: list) -> list[dict]:
             "scale": str(e.get("scale", "")),
             "register": list(e.get("register", [])),
             "snap": bool(e.get("snap", True)),
+            "section_cut": e.get("section_cut"),
         })
     if reg > 1:
         raise SpecError("only one [[sheet]] entry may set register (the plan page)")
@@ -495,17 +558,21 @@ def load(path: str | Path) -> Lift:
     pours: list[Pour] = []
     for i, p in enumerate(raw.get("pour", [])):
         name = p.get("name") or f"P{i + 1}"
-        verts = []
+        meta = []
         for j, v in enumerate(p.get("outline", [])):
             if isinstance(v, dict):
                 vn = v.get("n") or f"v{j}"
                 x, y = _xy(ctx, v, f"pour {name} vertex {vn}")
+                bulge = float(v["bulge"]) if "bulge" in v else 0.0
+                fillet_r = float(v["fillet"]) if "fillet" in v else None
             else:
                 vn = f"v{j}"
                 x, y = _xy(ctx, v, f"pour {name} vertex {j}")
-            verts.append((vn, x, y))
-        if len(verts) < 3:
+                bulge, fillet_r = 0.0, None
+            meta.append((vn, x, y, bulge, fillet_r))
+        if len(meta) < 3:
             raise SpecError(f"pour {name}: outline needs at least 3 vertices")
+        verts, bulges, extras, fillet_info = _expand_outline(name, meta)
         holes = []
         for hi, hraw in enumerate(p.get("holes", [])):
             hverts = []
@@ -529,6 +596,9 @@ def load(path: str | Path) -> Lift:
         layer = str(p["layer"]) if "layer" in p else "LD-POUR"
         if not layer.strip():
             raise SpecError(f"pour {name}: layer is empty")
+        batter = p.get("batter") or {}
+        if batter and not isinstance(batter, dict):
+            raise SpecError(f"pour {name}: batter must be a table with hv and direction")
         pours.append(Pour(
             name, verts, p.get("toc"), note=p.get("note", ""), holes=holes,
             bot_spec=p.get("bot"),
@@ -537,6 +607,11 @@ def load(path: str | Path) -> Lift:
             color=_aci(p["color"], f"pour {name} color") if "color" in p else None,
             code=code,
             group=str(p.get("group") or ""),
+            bulges=bulges,
+            extras=extras,
+            fillets=fillet_info,
+            batter_hv=_batter_hv(batter.get("hv")) if batter else None,
+            batter_direction=str(batter.get("direction") or "in"),
         ))
 
     embeds: list[Embed] = []
@@ -551,6 +626,18 @@ def load(path: str | Path) -> Lift:
             min_edge=ctx.ev(e.get("min_edge", 0), f"embed {name} min_edge"),
             pour=e.get("pour"),
         )
+        if "at_end" in e:
+            x2, y2 = _xy(ctx, e["at_end"], f"embed {name} at_end")
+            dia = kw["dia"]
+            if "cl_z" in e:
+                cl = float(e["cl_z"])
+                inv = None
+            elif "invert" in e:
+                inv = float(e["invert"])
+                cl = inv + dia / 2000.0
+            else:
+                raise SpecError(f"embed {name}: a horizontal sleeve needs invert or cl_z")
+            kw.update(x2=x2, y2=y2, cl_z=cl, invert=inv)
         pat = e.get("pattern")
         if pat:
             nx, ny = int(pat.get("nx", 1)), int(pat.get("ny", 1))
@@ -612,6 +699,7 @@ def load(path: str | Path) -> Lift:
         ),
         near_gap=float(tol.get("near_gap_mm", 50.0)),
         first_point=int(raw.get("output", {}).get("first_point", 1000)),
+        tie_tol_mm=tol_tie,
         contacts=[],
         levels={str(k): float(v) for k, v in raw.get("levels", {}).items()},
     )
@@ -632,9 +720,24 @@ def load(path: str | Path) -> Lift:
     if dup:
         raise SpecError(f"duplicate names: {', '.join(sorted(dup))}")
 
-    # site
+    # named plan points, so a dimension can cite a point that is not a pour corner
+    for key, val in raw.get("points", {}).items():
+        lift.points[str(key)] = _resolve_drafted_point(ctx, lift.points, val, f"points.{key}")
+
+    # site: two workpoints set the bearing and report the distance misclose
     s = raw.get("site", {})
-    if s:
+    if s and s.get("workpoints"):
+        wps = s["workpoints"]
+        if len(wps) != 2:
+            raise SpecError("[site] workpoints needs exactly two points")
+        l1 = _xy(ctx, wps[0]["at"], "workpoint 1")
+        l2 = _xy(ctx, wps[1]["at"], "workpoint 2")
+        from .cad import Frame
+        fr = Frame.from_workpoints(l1, (float(wps[0]["N"]), float(wps[0]["E"])),
+                                   l2, (float(wps[1]["N"]), float(wps[1]["E"])), max_closure_mm=tol_tie)
+        lift.site = fr.site
+        lift.workpoint_closure_mm = fr.closure_mm
+    elif s:
         o = s.get("origin", {})
         ox, oy = _xy(ctx, o.get("at", [0, 0]), "site.origin")
         lift.site = Site(ox, oy, float(o.get("N", 0)), float(o.get("E", 0)), float(s.get("bearing_deg", 0)))
@@ -678,6 +781,9 @@ def load(path: str | Path) -> Lift:
             em = lift.embed(t)
             if em:
                 return Ref(t, em.x, em.y)
+            if t in lift.points:
+                x, y = lift.points[t]
+                return Ref(t, x, y)
             if "." in t:
                 pn, vn = t.split(".", 1)
                 try:
@@ -756,6 +862,26 @@ def load(path: str | Path) -> Lift:
         lift.givens.append(GivenCheck(g["embed"], g["attr"], ctx.ev(g["value"], "given value") * gscale,
                                       qualify_ids(g, pages, "given"), g.get("query", ""), unit=gu))
 
+    for i, ang in enumerate(raw.get("angle", [])):
+        where = f"angle #{i + 1}"
+        lift.angles.append(AngleCheck(
+            float(ang["value"]), ref(ang["a"], where), ref(ang["vertex"], where), ref(ang["b"], where),
+            qualify_ids(ang, pages, where), float(ang.get("tol", 0.05)), ang.get("query", ""),
+        ))
+    for i, rd in enumerate(raw.get("radius", [])):
+        where = f"radius #{i + 1}"
+        ru, rscale = _unit_scale(rd.get("unit", "mm"), where + " unit")
+        lift.radii.append(RadiusCheck(
+            ctx.ev(rd["value"], where) * rscale, rd.get("pour"), rd.get("corner"), rd.get("arc"),
+            qualify_ids(rd, pages, where), float(rd.get("tol", tol_dim)), rd.get("query", ""), unit=ru,
+        ))
+    for i, bt in enumerate(raw.get("batter", [])):
+        where = f"batter #{i + 1}"
+        lift.batters.append(BatterCheck(
+            _batter_hv(bt["value"]), bt["pour"], qualify_ids(bt, pages, where),
+            float(bt.get("tol", 0.005)), bt.get("query", ""),
+        ))
+
     for ig in raw.get("ignore", []):
         reason = str(ig.get("reason", ""))
         if "box" in ig:
@@ -811,9 +937,112 @@ def load(path: str | Path) -> Lift:
 
     _apply_sheet(lift, path, sheet_specs, sheet_units, ref)
     _build_planes(lift)
+    _apply_batters(lift)
     _build_aprons(lift)
     _validate_layers(lift)
     return lift
+
+
+def _batter_hv(value) -> float:
+    """1H:8V or 0.125 both mean 0.125 horizontal per vertical."""
+    if isinstance(value, str):
+        text = value.strip().upper().replace(" ", "")
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)H:(\d+(?:\.\d+)?)V", text)
+        if not m:
+            raise SpecError(f"batter value {value!r} should be a ratio like 0.125 or '1H:8V'")
+        h, v = float(m.group(1)), float(m.group(2))
+        if v == 0:
+            raise SpecError(f"batter {value!r} has zero vertical")
+        return h / v
+    return float(value)
+
+
+def _resolve_drafted_point(ctx, points: dict, val, where: str) -> tuple[float, float]:
+    if isinstance(val, dict) and "from" in val:
+        src = val["from"]
+        if src not in points:
+            raise SpecError(f"{where}: point {src!r} is not defined yet")
+        from .cad import Pt, line_bearing
+        dist_mm = float(val["dist"] if "dist" in val else val["dist_mm"])
+        seg = line_bearing(Pt(*points[src]), float(val["bearing_deg"]), dist_mm)
+        return seg.b.x, seg.b.y
+    return _xy(ctx, val, where)
+
+
+def _expand_outline(pour_name: str, meta: list):
+    """Turn fillet = R on a corner into the tangent points and the arc bulge."""
+    if not any(fr for *_, fr in meta):
+        return [(n, x, y) for n, x, y, _, _ in meta], [b for *_, b, _ in meta], {}, []
+    from .cad import Pt, fillet, line
+    n = len(meta)
+    pts = [Pt(x, y, name) for name, x, y, _, _ in meta]
+    cuts = {}
+    extras: dict[str, tuple[float, float]] = {}
+    info = []
+    for i, (name, _x, _y, _b, fr) in enumerate(meta):
+        if not fr:
+            continue
+        i0, i1 = (i - 1) % n, (i + 1) % n
+        try:
+            _s1, arc, _s2 = fillet(line(pts[i0], pts[i]), line(pts[i], pts[i1]), float(fr))
+        except ValueError as err:
+            raise SpecError(f"pour {pour_name} fillet at {name or i}: {err}") from None
+        cuts[i] = arc
+        pc = (f"{name}_pc" if name else "v_pc", arc.start.x, arc.start.y)
+        pt = (f"{name}_pt" if name else "v_pt", arc.end.x, arc.end.y)
+        centre = (arc.center.x, arc.center.y)
+        if "v_pc" not in extras:
+            extras["v_pc"] = pc[1:]
+            extras["v_pt"] = pt[1:]
+            extras["v_center"] = centre
+        if name:
+            extras[f"{name}_pc"] = pc[1:]
+            extras[f"{name}_pt"] = pt[1:]
+            extras[f"{name}_center"] = centre
+        info.append({"corner": name, "radius": float(fr), "center": centre})
+    out, bulges = [], []
+    for i, (name, x, y, bulge, _fr) in enumerate(meta):
+        if i in cuts:
+            arc = cuts[i]
+            pc_name = f"{name}_pc" if name else "v_pc"
+            pt_name = f"{name}_pt" if name else "v_pt"
+            out.append((pc_name, arc.start.x, arc.start.y))
+            bulges.append(arc.bulge)
+            out.append((pt_name, arc.end.x, arc.end.y))
+            bulges.append(0.0)
+        else:
+            out.append((name, x, y))
+            bulges.append(bulge)
+    return out, bulges, extras, info
+
+
+def _resolve_section_cut(raw, ref):
+    if not raw:
+        return None
+    p0 = ref(raw["p0"], "section_cut.p0")
+    p1 = ref(raw["p1"], "section_cut.p1")
+    if p0.x is None or p1.x is None:
+        raise SpecError("section_cut p0 and p1 need both x and y")
+    pairs = []
+    for rp in raw.get("register", []):
+        pairs.append((tuple(float(v) for v in rp["pdf"]), tuple(float(v) for v in rp["at"])))
+    return {"p0": (p0.x, p0.y), "p1": (p1.x, p1.y), "register": pairs}
+
+
+def _apply_batters(lift: Lift) -> None:
+    """Build the shifted top outline once both planes exist."""
+    from .cad import Polyline2D, Pt
+    from .cad3d import batter_outline
+    for p in lift.pours:
+        if p.batter_hv is None:
+            continue
+        if p.bot is None or p.toc is None:
+            raise SpecError(f"pour {p.name}: batter needs both bot and toc")
+        c = p.polygon.centroid
+        base = Polyline2D([Pt(x, y, n) for n, x, y in p.vertices], list(p.bulges or []), True, p.layer, p.name)
+        solid = batter_outline(base, p.bot.z(c.x, c.y), p.toc.z(c.x, c.y), p.batter_hv,
+                               p.batter_direction, p.layer, p.color, p.name)
+        p.to_vertices = [(pt.name or f"t{i}", pt.x, pt.y) for i, pt in enumerate(solid.to.points)]
 
 
 def _apply_sheet(lift: Lift, path: Path, specs: list[dict], units: str, ref) -> None:
@@ -827,7 +1056,8 @@ def _apply_sheet(lift: Lift, path: Path, specs: list[dict], units: str, ref) -> 
             if pt.x is None or pt.y is None:
                 raise SpecError(f"sheet.register: {pt.label} needs both x and y")
             reg_pts.append((tuple(r["pdf"]), (pt.x, pt.y)))
-        sp = SheetPage(s["page"], s["id"], _resolve_file(path.parent, s["file"]), s["scale"], reg_pts)
+        sp = SheetPage(s["page"], s["id"], _resolve_file(path.parent, s["file"]), s["scale"], reg_pts,
+                       _resolve_section_cut(s.get("section_cut"), ref))
         pages.append(sp)
         if reg_pts and primary is None:
             primary = sp
