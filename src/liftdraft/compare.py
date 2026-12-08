@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -44,37 +45,56 @@ def read_vertices(path: str | Path, layers: list[str] | None = None,
 
 def read_dwg_or_dxf(path: str | Path, converter: str | None = None, layers: list[str] | None = None,
                     exclude_layers: list[str] | None = None) -> list[Vertex]:
-    """Read vertices from a DXF, or from a DWG if dwg2dxf / behin-dwg is on PATH.
-
-    No machine-specific path is assumed. A missing converter raises RuntimeError.
-    """
+    """Read vertices from a DXF, or from a DWG through an external converter (see `_convert_dwg`)."""
     path = Path(path)
     if path.suffix.lower() == ".dwg":
         path = _convert_dwg(path, converter)
     return read_vertices(path, layers, exclude_layers)
 
 
+_DWG_TOOLS = ("behin-dwg", "dwg2dxf")
+
+
+def _find_dwg_converter(converter: str | None = None) -> str | None:
+    """`converter=`, else $LIFTDRAFT_DWG_CONVERTER, else behin-dwg / dwg2dxf on PATH or in ~/.cargo/bin."""
+    wanted = converter or os.environ.get("LIFTDRAFT_DWG_CONVERTER")
+    if wanted:
+        return wanted if Path(wanted).is_file() else shutil.which(wanted)
+    cargo = Path.home() / ".cargo" / "bin"
+    for name in _DWG_TOOLS:
+        hit = shutil.which(name) or shutil.which(name, path=str(cargo))
+        if hit:
+            return hit
+    return None
+
+
+def _dwg_command(exe: str, src: Path, dest: Path) -> list[str]:
+    """behin-dwg (GPL, run as a separate program, never linked): `convert in out`.
+    LibreDWG dwg2dxf: `-o out in`."""
+    if Path(exe).stem.lower().startswith("behin-dwg"):
+        return [exe, "convert", str(src), str(dest)]
+    return [exe, "-o", str(dest), str(src)]
+
+
 def _convert_dwg(path: Path, converter: str | None = None) -> Path:
-    exe = None
-    if converter:
-        exe = converter if Path(converter).is_file() else shutil.which(converter)
-    else:
-        exe = shutil.which("dwg2dxf") or shutil.which("behin-dwg")
+    """DWG -> a fresh DXF in a temp folder.
+
+    Neither converter turns ACIS 3DSOLID / REGION / BODY into edges that ezdxf can read
+    (LibreDWG drops them). Explode solids to lines first when the reference is a 3D model.
+    """
+    exe = _find_dwg_converter(converter)
     if not exe:
         raise RuntimeError(
-            "This file is DWG. Put dwg2dxf or behin-dwg on PATH, or pass converter= to that program. "
-            "No converter was found."
+            "This file is DWG and no converter was found. Put behin-dwg or LibreDWG's dwg2dxf on PATH, "
+            "set LIFTDRAFT_DWG_CONVERTER to the program, or pass converter=."
         )
     out_dir = Path(tempfile.mkdtemp(prefix="liftdraft-dwg-"))
     dest = out_dir / (path.stem + ".dxf")
     try:
-        subprocess.run([exe, "-o", str(dest), str(path)], check=True, capture_output=True)
+        subprocess.run(_dwg_command(exe, path, dest), check=True, capture_output=True)
     except (OSError, subprocess.CalledProcessError) as err:
         raise RuntimeError(f"DWG converter {exe} failed: {err}") from err
     if not dest.is_file():
-        alt = path.with_suffix(".dxf")
-        if alt.is_file():
-            return alt
         raise RuntimeError(f"DWG converter {exe} did not write {dest.name}")
     return dest
 

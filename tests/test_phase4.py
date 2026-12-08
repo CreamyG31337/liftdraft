@@ -184,7 +184,8 @@ value = 1500
     p = lift.pour("P1")
     assert p.vertex("se_pc") == pytest.approx((4500, 0), abs=0.01)
     assert p.vertex("se_pt") == pytest.approx((6000, 1500), abs=0.01)
-    assert p.vertex("v_center") == pytest.approx((4500, 1500), abs=0.01)
+    assert p.vertex("se_center") == pytest.approx((4500, 1500), abs=0.01)
+    assert p.vertex("se") == pytest.approx((6000, 0), abs=0.01)  # the PI stays citable
     assert p.polygon.is_valid
     assert p.polygon.area < 6000 * 4000 - 1
     assert not any(r.status == "ERROR" and r.kind in ("overlap", "gap") for r in checks.run(lift))

@@ -196,14 +196,17 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         except (TypeError, ValueError) as e:
             out.append(Result("angle", "ERROR", f"angle at {ang.vertex.label}", ang.value, None, "deg", ang.sheet, str(e)))
             continue
+        # Two rays make both m and 360 - m; a printed value over 180 is the reflex side.
+        if ang.value > 180.0:
+            m = 360.0 - m
         out.append(Result("angle", _status(abs(m - ang.value) <= ang.tol, ang.query),
                           f"angle at {ang.vertex.label}", ang.value, m, "deg", ang.sheet, ang.query))
     for rd in lift.radii:
-        m = _radius_mm(lift, rd)
+        m, why = _radius_mm(lift, rd)
         scale = 1000.0 if rd.unit == "m" else 1.0
         if m is None:
-            out.append(Result("radius", "ERROR", f"radius of {rd.pour or rd.arc}", rd.value / scale, None, rd.unit,
-                              rd.sheet, "no fillet or bulge on this pour"))
+            out.append(Result("radius", "ERROR", f"radius of {rd.pour or rd.arc} {rd.corner or ''}".strip(),
+                              rd.value / scale, None, rd.unit, rd.sheet, why))
         else:
             out.append(Result("radius", _status(abs(m - rd.value) <= rd.tol, rd.query),
                               f"radius of {rd.pour or rd.arc or ''} {rd.corner or ''}".strip(),
@@ -307,6 +310,7 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         gap = _as_sleeve(e).clearance_to_embed(_as_sleeve(f))
         if gap < -0.5:
             out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", 0.0, gap, "mm"))
+    _check_vertical_vs_horizontal(lift, horiz, out)
 
     # ---- citations: the number the spec typed is the number printed at that id
     if sheet_values is not None:
@@ -455,23 +459,66 @@ def _check_horizontal(lift: Lift, e, out: list[Result]) -> None:
                               "sleeve cuts the top or the bottom of the pour"))
 
 
-def _radius_mm(lift: Lift, rd) -> float | None:
-    if rd.arc and rd.arc in lift.points:
-        return None
-    if not rd.pour:
-        return None
-    p = lift.pour(rd.pour)
-    info = list(p.fillets or [])
-    if rd.corner:
-        info = [f for f in info if f.get("corner") == rd.corner]
-    if len(info) == 1:
-        return float(info[0]["radius"])
-    # a bulge typed on a vertex, with no fillet expansion
+def _check_vertical_vs_horizontal(lift: Lift, horiz: list, out: list[Result]) -> None:
+    """A vertical embed whose plan circle touches a horizontal sleeve's bore.
+
+    A vertical sleeve runs the full depth of the pour, so that is a clash. An anchor's
+    embedment depth is not in the spec, so it is a warning to confirm it stops above.
+    """
+    from shapely.geometry import LineString
+    for s in horiz:
+        bore = LineString([(s.x, s.y), (s.x2, s.y2)])
+        top_of_bore = s.cl_z + s.dia / 2000.0 if s.cl_z is not None else None
+        for v in lift.embeds:
+            if v.x2 is not None or not v.dia:
+                continue
+            gap = bore.distance(Point(v.x, v.y)) - (s.dia + v.dia) / 2
+            if gap >= -0.5:
+                continue
+            if v.kind == "anchor":
+                where = f" (top of bore EL {top_of_bore:.3f})" if top_of_bore is not None else ""
+                out.append(Result("embed", "WARN", f"{v.name} is over sleeve {s.name} in plan", 0.0, gap, "mm", [],
+                                  f"anchor depth is not in the spec; confirm it stops above the sleeve{where}"))
+            else:
+                out.append(Result("embed", "ERROR", f"{v.name} clashes with {s.name}", 0.0, gap, "mm", [],
+                                  "a vertical embed crosses the horizontal sleeve in plan"))
+
+
+def _radius_mm(lift: Lift, rd) -> tuple[float | None, str]:
+    """Measured radius and, when there is none, why.
+
+    With `corner`, only that corner counts: a fillet there, or a bulge typed on the edge
+    leaving it. Without `corner`, every arc on the pour must share one radius; otherwise
+    the check cannot know which one the sheet means.
+    """
     from ezdxf.math import bulge_radius
+
+    if not rd.pour:
+        return None, "radius checks need pour = (and corner = when the pour has more than one radius)"
+    p = lift.pour(rd.pour)
+    fillets = list(p.fillets or [])
+    n = len(p.vertices)
+
+    def bulge_r(i: int) -> float:
+        a, b = p.vertices[i], p.vertices[(i + 1) % n]
+        return abs(float(bulge_radius((a[1], a[2]), (b[1], b[2]), p.bulges[i])))
+
+    if rd.corner:
+        hit = [f for f in fillets if f.get("corner") == rd.corner]
+        if hit:
+            return float(hit[0]["radius"]), ""
+        for i, (vn, _x, _y) in enumerate(p.vertices):
+            if vn == rd.corner and i < len(p.bulges or []) and abs(p.bulges[i]) > 1e-12:
+                return bulge_r(i), ""
+        return None, f"pour {p.name} has no fillet or arc at corner {rd.corner!r}"
+    radii = [float(f["radius"]) for f in fillets]
+    filleted_pcs = {f"{f['corner']}_pc" for f in fillets}
     for i, bulge in enumerate(p.bulges or []):
-        if abs(bulge) < 1e-12:
-            continue
-        a = p.vertices[i]
-        b = p.vertices[(i + 1) % len(p.vertices)]
-        return abs(float(bulge_radius((a[1], a[2]), (b[1], b[2]), bulge)))
-    return None
+        if abs(bulge) > 1e-12 and p.vertices[i][0] not in filleted_pcs:
+            radii.append(bulge_r(i))
+    if not radii:
+        return None, f"pour {p.name} has no fillet or arc"
+    if max(radii) - min(radii) > 1e-6:
+        shown = ", ".join(f"{r:g}" for r in sorted(set(round(r, 3) for r in radii)))
+        return None, f"pour {p.name} has arcs of {shown} mm; add corner = to say which one"
+    return radii[0], ""

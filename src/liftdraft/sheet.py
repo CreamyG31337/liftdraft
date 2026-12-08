@@ -100,7 +100,11 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
 
     Words on the same line that sit within 0.6 of a font height are read together, so
     `4 250` is one dimension, `EL. 104.50` is an elevation, and `1520x1520mm` is two.
-    A plain number is classified the same way as before, so an existing sheet keeps its D-ids.
+    D-ids are stable across reader versions: every word that holds a number gets the id the
+    one-word-per-number reader gave it. A reading built from several words keeps the id of
+    its first numbered word (the other words' ids are left unused), and the second half of a
+    split such as `1520x1520mm` gets a new id after the last one. Specs written against an
+    older reading keep pointing at the same numbers.
     """
     doc = pymupdf.open(pdf)
     pg = doc[page - 1]
@@ -108,23 +112,28 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
     for block in pg.get_text("dict")["blocks"]:
         for line in block.get("lines", []):
             line_dirs.append((pymupdf.Rect(line["bbox"]), abs(line["dir"][0]) < 0.5))
+    raw_words = pg.get_text("words")
     words = []
-    for x0, y0, x1, y1, word, block_no, line_no, word_no in pg.get_text("words"):
-        words.append((block_no, line_no, word_no, word, (x0, y0, x1, y1)))
+    for native, (x0, y0, x1, y1, word, block_no, line_no, word_no) in enumerate(raw_words):
+        words.append((block_no, line_no, word_no, word, (x0, y0, x1, y1), native))
     words.sort(key=lambda w: (w[0], w[1], w[2]))
+    legacy = _legacy_ids(raw_words)
 
     def vertical_of(bbox) -> bool:
         x0, y0, x1, y1 = bbox
         c = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
         return next((v for r, v in line_dirs if r.contains(c)), (y1 - y0) > (x1 - x0))
 
-    def emit(text, value, bbox, kind=None):
+    sources: list[list[int]] = []  # native word indices behind each reading
+
+    def emit(text, value, bbox, kind=None, src=()):
         out.append(SheetNumber("", text, float(value), kind or _kind(text, float(value)), bbox, vertical_of(bbox), page))
+        sources.append([words[j][5] for j in src])
 
     out: list[SheetNumber] = []
     i = 0
     while i < len(words):
-        _b, line_no, _wn, word, bbox = words[i]
+        _b, line_no, _wn, word, bbox, _nat = words[i]
         nxt = words[i + 1] if i + 1 < len(words) and words[i + 1][1] == line_no and words[i + 1][0] == words[i][0] else None
         size = max(bbox[3] - bbox[1], bbox[2] - bbox[0], 1.0)
         close = nxt is not None and _gap(bbox, nxt[4]) <= 0.6 * size
@@ -136,35 +145,35 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
             frac = max(word.lower().find("x"), word.find("×"))
             frac = (frac + 0.5) / max(len(word), 1)
             split = x0 + (x1 - x0) * frac
-            emit(comp.group(1), v1, (x0, y0, split, y1), "dim")
-            emit(comp.group(2), v2, (split, y0, x1, y1), "dim")
+            emit(comp.group(1), v1, (x0, y0, split, y1), "dim", [i])
+            emit(comp.group(2), v2, (split, y0, x1, y1), "dim", [i])
             i += 1
             continue
 
         rad = _RADIUS_WORD.match(word)
         if rad:
-            emit(word, float(rad.group(1)), bbox, "radius")
+            emit(word, float(rad.group(1)), bbox, "radius", [i])
             i += 1
             continue
         if close and re.fullmatch(r"[Rr]=?", word) and _number_in(nxt[3]) is not None and _RADIUS_WORD.match(word + nxt[3]):
-            emit(f"{word} {nxt[3]}", _number_in(nxt[3]), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "radius")
+            emit(f"{word} {nxt[3]}", _number_in(nxt[3]), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "radius", [i, i + 1])
             i += 2
             continue
 
         ang = _ANGLE_WORD.match(word)
         if ang:
-            emit(word, float(ang.group(1)), bbox, "angle")
+            emit(word, float(ang.group(1)), bbox, "angle", [i])
             i += 1
             continue
         if close and _number_in(word) is not None and nxt[3].strip().upper() in {"DEG", "°"}:
-            emit(f"{word} {nxt[3]}", _number_in(word), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "angle")
+            emit(f"{word} {nxt[3]}", _number_in(word), (bbox[0], bbox[1], nxt[4][2], max(bbox[3], nxt[4][3])), "angle", [i, i + 1])
             i += 2
             continue
 
         bat = _BATTER_WORD.match(word)
         if bat:
             h, v = float(bat.group(1)), float(bat.group(2))
-            emit(word, h / v if v else 0.0, bbox, "batter")
+            emit(word, h / v if v else 0.0, bbox, "batter", [i])
             i += 1
             continue
         ratio = _RATIO_WORD.match(word)
@@ -174,14 +183,14 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
         scale_near = prev_tag.startswith("SCALE") or next_tag.startswith("SCALE") or "SCALE" in prev_tag
         if ratio and not scale_near and (prev_tag in {"H", "V", "HV", "BATTER"} or next_tag in {"H", "V", "HV", "BATTER", "H:V"}):
             h, v = float(ratio.group(1)), float(ratio.group(2))
-            emit(word, h / v if v else 0.0, bbox, "batter")
+            emit(word, h / v if v else 0.0, bbox, "batter", [i])
             i += 1
             continue
 
         if (close and _THOUSANDS_HEAD.match(word) and _THOUSANDS_TAIL.match(nxt[3])
                 and _gap(bbox, nxt[4]) <= 0.6 * size and _gap(bbox, nxt[4]) >= -1.0):
             emit(f"{word} {nxt[3]}", float(word + nxt[3]),
-                 (bbox[0], min(bbox[1], nxt[4][1]), nxt[4][2], max(bbox[3], nxt[4][3])), "dim")
+                 (bbox[0], min(bbox[1], nxt[4][1]), nxt[4][2], max(bbox[3], nxt[4][3])), "dim", [i, i + 1])
             i += 2
             continue
 
@@ -192,13 +201,38 @@ def numbers(pdf: str | Path, page: int = 1) -> list[SheetNumber]:
         kind = _kind(word, val)
         if prev is not None and _EL_WORD.match(prev[3]) and _gap(prev[4], bbox) <= 0.6 * max(size, 1):
             kind = "elev"
-        emit(word, val, bbox, kind)
+        emit(word, val, bbox, kind, [i])
         i += 1
 
+    taken: set[int] = set()
+    extra: list[SheetNumber] = []
+    for n, src in zip(out, sources):
+        lid = next((legacy[w] for w in src if w in legacy and legacy[w] not in taken), None)
+        if lid is None:
+            extra.append(n)
+            continue
+        taken.add(lid)
+        n.id = f"D{lid:03d}"
+    nxt_id = len(legacy) + 1
+    for n in sorted(extra, key=lambda n: (round(n.bbox[1] / 4), n.bbox[0])):
+        n.id = f"D{nxt_id:03d}"
+        nxt_id += 1
     out.sort(key=lambda n: (round(n.bbox[1] / 4), n.bbox[0]))
-    for n_i, n in enumerate(out, 1):
-        n.id = f"D{n_i:03d}"
     return out
+
+
+def _legacy_ids(raw_words) -> dict[int, int]:
+    """Native word index -> the D number the one-word-per-number reader gave it.
+
+    That reader kept every word containing a number, in native order, then sorted
+    top-to-bottom, left-to-right (a stable sort). Do not change this: specs cite these ids.
+    """
+    kept = []
+    for native, (x0, y0, x1, y1, word, *_rest) in enumerate(raw_words):
+        if _number_in(word) is not None:
+            kept.append((native, y0, x0))
+    kept.sort(key=lambda k: (round(k[1] / 4), k[2]))
+    return {native: i for i, (native, _y, _x) in enumerate(kept, 1)}
 
 
 def write_numbers(pdf: str | Path, page: int, out_dir: str | Path) -> tuple[Path, Path, list[SheetNumber]]:

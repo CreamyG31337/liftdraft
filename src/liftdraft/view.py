@@ -53,6 +53,9 @@ def resolve_xy(geometry, target) -> tuple[float, float]:
         raise KeyError(name)
     if not isinstance(geometry, Lift):
         raise TypeError(f"cannot resolve a point on {type(geometry).__name__}")
+    if name in geometry.points:
+        x, y = geometry.points[name]
+        return float(x), float(y)
     if "." in name:
         pour_name, vert = name.split(".", 1)
         try:
@@ -177,12 +180,16 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
         return
     for i, pour in enumerate(geometry.pours):
         color = _rgb(pour.layer or "LD-POUR", i)
-        rings = [pour.vertices, *pour.holes]
-        for ring in rings:
-            pts = [(x, y) for _n, x, y in ring]
-            if len(pts) >= 2:
-                _poly(shape, reg, [cad.Pt(x, y) for x, y in pts], color, close=True)
-            if labels:
+        poly = pour.polygon  # arcs chorded to 0.5 mm, so fillets draw as arcs
+        for ring in (poly.exterior, *poly.interiors):
+            _poly(shape, reg, [cad.Pt(x, y) for x, y in ring.coords], color)
+        if pour.to_vertices:  # battered top, dashed
+            top = [cad.Pt(x, y) for _n, x, y in pour.to_vertices]
+            pdf = [pymupdf.Point(*reg.to_pdf(p.x, p.y)) for p in top + top[:1]]
+            shape.draw_polyline(pdf)
+            shape.finish(color=color, width=0.6, dashes="[2 1.5] 0")
+        if labels:
+            for ring in [pour.vertices, *pour.holes, pour.to_vertices or []]:
                 for n, x, y in ring:
                     _label(pg, reg, x, y, f"{pour.name}.{n}")
     for em in geometry.embeds:
@@ -190,6 +197,10 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
         px, py = reg.to_pdf(em.x, em.y)
         rad = max((em.dia or 0) / 2.0 * reg.pt_per_mm, 1.5)
         shape.draw_circle(pymupdf.Point(px, py), rad)
+        if em.x2 is not None:  # horizontal sleeve: centreline and far end
+            qx, qy = reg.to_pdf(em.x2, em.y2)
+            shape.draw_line(pymupdf.Point(px, py), pymupdf.Point(qx, qy))
+            shape.draw_circle(pymupdf.Point(qx, qy), rad)
         shape.finish(color=color, width=0.6)
         if labels:
             _label(pg, reg, em.x, em.y, em.name)
@@ -292,8 +303,15 @@ def inspect_geometry(geometry) -> str:
         for n, x, y in verts:
             north, east = lift.site.to_site(x, y)
             lines.append(f"PT {pour.name}.{n}  x {x:.3f}  y {y:.3f}  N {north:.4f}  E {east:.4f}")
+        bulges = list(pour.bulges or [])
         for i, (n, x, y) in enumerate(verts):
             n2, x2, y2 = verts[(i + 1) % len(verts)]
+            bulge = bulges[i] if i < len(bulges) else 0.0
+            if abs(bulge) > 1e-12:
+                arc = cad.arc_from_bulge(cad.Pt(x, y), cad.Pt(x2, y2), bulge)
+                lines.append(f"ARC {pour.name}.{n}-{n2}  R {arc.radius:.3f} mm  L {arc.arc_length:.3f} mm  "
+                             f"sweep {arc.sweep_deg:.4f} deg")
+                continue
             seg = cad.line((x, y), (x2, y2))
             lines.append(f"LINE {pour.name}.{n}-{n2}  L {seg.length:.3f} mm  bearing {seg.bearing_deg:.4f} deg")
         for hi, hole in enumerate(pour.holes):

@@ -437,8 +437,9 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         pg = doc[plan_i]
         shape = pg.new_shape()
         for p in lift.pours:
-            pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in p.vertices]
-            shape.draw_polyline(pts + [pts[0]])
+            poly = p.polygon  # arcs chorded to 0.5 mm, so fillets show as arcs
+            for ring in (poly.exterior, *poly.interiors):
+                shape.draw_polyline([pymupdf.Point(*reg.to_pdf(x, y)) for x, y in ring.coords])
         for e in lift.embeds:
             c = pymupdf.Point(*reg.to_pdf(e.x, e.y))
             rad = max(e.dia / 2 * reg.pt_per_mm, 1.2)
@@ -448,6 +449,12 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
                 shape.draw_line(c, c2)
                 shape.draw_circle(c2, rad)
         shape.finish(color=OVERLAY, width=0.5, oc=ocg)
+        tops = [p for p in lift.pours if p.to_vertices]
+        for p in tops:  # battered top outline, dashed
+            pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in p.to_vertices]
+            shape.draw_polyline(pts + [pts[0]])
+        if tops:
+            shape.finish(color=OVERLAY, width=0.4, dashes="[2 1.5] 0", oc=ocg)
         shape.commit()
     if ocg is not None:
         _overlay_sections(doc, index, lift, ocg)

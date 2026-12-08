@@ -630,10 +630,10 @@ def load(path: str | Path) -> Lift:
             x2, y2 = _xy(ctx, e["at_end"], f"embed {name} at_end")
             dia = kw["dia"]
             if "cl_z" in e:
-                cl = float(e["cl_z"])
+                cl = ctx.ev(e["cl_z"], f"embed {name} cl_z")
                 inv = None
             elif "invert" in e:
-                inv = float(e["invert"])
+                inv = ctx.ev(e["invert"], f"embed {name} invert")
                 cl = inv + dia / 2000.0
             else:
                 raise SpecError(f"embed {name}: a horizontal sleeve needs invert or cl_z")
@@ -865,7 +865,7 @@ def load(path: str | Path) -> Lift:
     for i, ang in enumerate(raw.get("angle", [])):
         where = f"angle #{i + 1}"
         lift.angles.append(AngleCheck(
-            float(ang["value"]), ref(ang["a"], where), ref(ang["vertex"], where), ref(ang["b"], where),
+            ctx.ev(ang["value"], where), ref(ang["a"], where), ref(ang["vertex"], where), ref(ang["b"], where),
             qualify_ids(ang, pages, where), float(ang.get("tol", 0.05)), ang.get("query", ""),
         ))
     for i, rd in enumerate(raw.get("radius", [])):
@@ -970,45 +970,55 @@ def _resolve_drafted_point(ctx, points: dict, val, where: str) -> tuple[float, f
 
 
 def _expand_outline(pour_name: str, meta: list):
-    """Turn fillet = R on a corner into the tangent points and the arc bulge."""
+    """Turn fillet = R on a corner into the tangent points and the arc bulge.
+
+    The corner's own name stays citable as the PI (where the two straight edges meet),
+    because that is the point a drawing dimensions to. `<corner>_pc`, `_pt` and `_center`
+    are the tangent points and the arc centre. Two fillets that need more than the edge
+    between them, or a fillet next to a typed bulge, raise SpecError.
+    """
     if not any(fr for *_, fr in meta):
         return [(n, x, y) for n, x, y, _, _ in meta], [b for *_, b, _ in meta], {}, []
-    from .cad import Pt, fillet, line
+    from .cad import Pt, dist, fillet, line
     n = len(meta)
     pts = [Pt(x, y, name) for name, x, y, _, _ in meta]
     cuts = {}
+    tangent = [0.0] * n
     extras: dict[str, tuple[float, float]] = {}
     info = []
-    for i, (name, _x, _y, _b, fr) in enumerate(meta):
+    for i, (name, x, y, _b, fr) in enumerate(meta):
         if not fr:
             continue
         i0, i1 = (i - 1) % n, (i + 1) % n
+        if abs(meta[i0][3]) > 1e-12 or abs(meta[i][3]) > 1e-12:
+            raise SpecError(f"pour {pour_name} fillet at {name}: an edge next to this corner already has a bulge; "
+                            "draw the corner with fillet or with bulges, not both")
         try:
             _s1, arc, _s2 = fillet(line(pts[i0], pts[i]), line(pts[i], pts[i1]), float(fr))
         except ValueError as err:
-            raise SpecError(f"pour {pour_name} fillet at {name or i}: {err}") from None
+            raise SpecError(f"pour {pour_name} fillet at {name}: {err}") from None
         cuts[i] = arc
-        pc = (f"{name}_pc" if name else "v_pc", arc.start.x, arc.start.y)
-        pt = (f"{name}_pt" if name else "v_pt", arc.end.x, arc.end.y)
+        tangent[i] = dist(pts[i], arc.start)
         centre = (arc.center.x, arc.center.y)
-        if "v_pc" not in extras:
-            extras["v_pc"] = pc[1:]
-            extras["v_pt"] = pt[1:]
-            extras["v_center"] = centre
-        if name:
-            extras[f"{name}_pc"] = pc[1:]
-            extras[f"{name}_pt"] = pt[1:]
-            extras[f"{name}_center"] = centre
+        extras[name] = (x, y)
+        extras[f"{name}_pc"] = (arc.start.x, arc.start.y)
+        extras[f"{name}_pt"] = (arc.end.x, arc.end.y)
+        extras[f"{name}_center"] = centre
         info.append({"corner": name, "radius": float(fr), "center": centre})
+    for i in range(n):
+        j = (i + 1) % n
+        need = tangent[i] + tangent[j]
+        have = dist(pts[i], pts[j])
+        if need > have + 1e-6 and tangent[i] > 0 and tangent[j] > 0:
+            raise SpecError(f"pour {pour_name}: fillets at {meta[i][0]} and {meta[j][0]} need {need:.1f} mm of the "
+                            f"{meta[i][0]}-{meta[j][0]} edge, which is only {have:.1f} mm")
     out, bulges = [], []
     for i, (name, x, y, bulge, _fr) in enumerate(meta):
         if i in cuts:
             arc = cuts[i]
-            pc_name = f"{name}_pc" if name else "v_pc"
-            pt_name = f"{name}_pt" if name else "v_pt"
-            out.append((pc_name, arc.start.x, arc.start.y))
+            out.append((f"{name}_pc", arc.start.x, arc.start.y))
             bulges.append(arc.bulge)
-            out.append((pt_name, arc.end.x, arc.end.y))
+            out.append((f"{name}_pt", arc.end.x, arc.end.y))
             bulges.append(0.0)
         else:
             out.append((name, x, y))
@@ -1042,7 +1052,29 @@ def _apply_batters(lift: Lift) -> None:
         base = Polyline2D([Pt(x, y, n) for n, x, y in p.vertices], list(p.bulges or []), True, p.layer, p.name)
         solid = batter_outline(base, p.bot.z(c.x, c.y), p.toc.z(c.x, c.y), p.batter_hv,
                                p.batter_direction, p.layer, p.color, p.name)
-        p.to_vertices = [(pt.name or f"t{i}", pt.x, pt.y) for i, pt in enumerate(solid.to.points)]
+        p.to_vertices = _match_top_ring(p, [(q.x, q.y) for q in solid.to.points])
+
+
+def _match_top_ring(p: Pour, top: list[tuple[float, float]]) -> list[tuple[str, float, float]]:
+    """Top corners in bottom-corner order, named `<corner>_top`.
+
+    The offset library starts the ring wherever it likes, and the DXF writer joins bottom
+    and top corners by position, so the order matters. Each bottom corner must have its
+    own nearest top corner; anything else (arcs, a corner that vanishes) raises.
+    """
+    if any(abs(b) > 1e-12 for b in (p.bulges or [])):
+        raise SpecError(f"pour {p.name}: batter on an outline with arcs is not supported yet")
+    if len(top) != len(p.vertices):
+        raise SpecError(f"pour {p.name}: the battered top has {len(top)} corners, the bottom has "
+                        f"{len(p.vertices)}; the batter closes a corner off")
+    out, used = [], set()
+    for n, x, y in p.vertices:
+        j = min(range(len(top)), key=lambda k: math.hypot(top[k][0] - x, top[k][1] - y))
+        if j in used:
+            raise SpecError(f"pour {p.name}: two bottom corners map to one top corner near {n}")
+        used.add(j)
+        out.append((f"{n}_top", top[j][0], top[j][1]))
+    return out
 
 
 def _apply_sheet(lift: Lift, path: Path, specs: list[dict], units: str, ref) -> None:
