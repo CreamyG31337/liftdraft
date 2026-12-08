@@ -336,7 +336,7 @@ def test_grid_layer_style_and_building_label(tmp_path):
     assert sorted(e.get_xdata(cad.TRIMBLE_NAME)[0].value for e in lines) == ["BLDG GL 1", "BLDG GL 2", "BLDG GL A", "BLDG GL B"]
     a = next(e for e in lines if e.get_xdata(cad.TRIMBLE_NAME)[0].value == "BLDG GL A")
     assert a.dxf.start.distance(a.dxf.end) == pytest.approx(12.0)  # 8 m of grid + 2 m each end
-    (txt,) = doc.modelspace().query("MTEXT")
+    (txt,) = [m for m in doc.modelspace().query("MTEXT") if m.text == "BLDG"]
     assert txt.text == "BLDG" and txt.dxf.color == 1 and txt.dxf.char_height == 1.0
     n, e = lift.site.to_site(4000, 2000)
     assert (txt.dxf.insert.x, txt.dxf.insert.y) == pytest.approx((e, n))
@@ -378,3 +378,31 @@ def test_horizontal_sleeve_ends_stand_in_the_wall_face(tmp_path):
         (n0, e0), (n1, e1) = lift.site.to_site(2000, 0), lift.site.to_site(2000, 600)
         ax = ((e1 - e0) / 0.6, (n1 - n0) / 0.6)
         assert all(abs((p[0] - cx) * ax[0] + (p[1] - cy) * ax[1]) < 1e-9 for p in pts)
+
+
+def test_grid_labels_one_side(tmp_path):
+    import ezdxf
+
+    lift = load(_spec(tmp_path, """
+        [output]
+        grid_layer = "BLDG GL"
+        grid_labels = true
+        [grids.x]
+        1 = 0
+        2 = 8000
+        [grids.y]
+        B = 0
+        A = 4000
+        [[pour]]
+        name = "S"
+        toc = 100.0
+        outline = [[0, 0], [8000, 0], [8000, 4000], [0, 4000]]
+    """))
+    doc = ezdxf.readfile(outputs.write_dxf(lift, tmp_path / "g.dxf"))
+    labels = {m.text: m for m in doc.modelspace().query("MTEXT")}
+    assert set(labels) == {"1", "2", "A", "B"}  # no building label asked for
+    for g, (x, y) in {"1": (0, 6800), "2": (8000, 6800), "B": (-2800, 0), "A": (-2800, 4000)}.items():
+        n, e = lift.site.to_site(x, y)
+        m = labels[g]
+        assert (m.dxf.insert.x, m.dxf.insert.y) == pytest.approx((e, n))
+        assert m.dxf.layer == "BLDG GL" and m.dxf.color == 256 and m.dxf.char_height == 1.0

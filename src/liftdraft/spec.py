@@ -312,6 +312,7 @@ class Lift:
     first_point: int = 1000
     grid_layer: str = "LD-GRID"  # [output] grid_layer; gridlines are named "<grid_layer> <grid>"
     label: str = ""  # [output] label: one red text at the grid centre, along the long gridlines
+    grid_labels: bool = False  # [output] grid_labels: orange grid names past one end of each gridline
     plane_fits: dict[str, dict] = field(default_factory=dict)  # pour -> fit info (residuals, blunder)
     contacts: list[set[str]] = field(default_factory=list)  # pour-name sets that may touch at 0 mm
     aprons: list[Apron] = field(default_factory=list)
@@ -703,6 +704,7 @@ def load(path: str | Path) -> Lift:
         first_point=int(raw.get("output", {}).get("first_point", 1000)),
         grid_layer=str(raw.get("output", {}).get("grid_layer", "LD-GRID")).strip() or "LD-GRID",
         label=str(raw.get("output", {}).get("label", "")).strip(),
+        grid_labels=bool(raw.get("output", {}).get("grid_labels", False)),
         tie_tol_mm=tol_tie,
         contacts=[],
         levels={str(k): float(v) for k, v in raw.get("levels", {}).items()},

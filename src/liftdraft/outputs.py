@@ -307,15 +307,23 @@ def _write_grids(msp, lift: Lift, EN, z: float) -> None:
         trimble_name(msp.add_line((*EN(x, y0), z), (*EN(x, y1), z), dxfattribs=attrs), f"{stem} {g}")
     for g, y in lift.grids_y.items():
         trimble_name(msp.add_line((*EN(x0, y), z), (*EN(x1, y), z), dxfattribs=attrs), f"{stem} {g}")
-    if not lift.label:
-        return
-    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
     along_x = (max(xs) - min(xs)) >= (max(ys) - min(ys))  # the long gridlines run along this axis
-    e0, n0 = EN(cx, cy)
-    e1, n1 = EN(cx + 1000, cy) if along_x else EN(cx, cy + 1000)
-    msp.add_mtext(lift.label, dxfattribs={
-        "layer": layer, "color": 1, "char_height": 1.0, "attachment_point": 5,
-        "insert": (e0, n0, z), "text_direction": (e1 - e0, n1 - n0, 0.0)})
+    ex0, nx0 = EN(0.0, 0.0)
+    ex1, nx1 = EN(1000.0, 0.0) if along_x else EN(0.0, 1000.0)
+    direction = (ex1 - ex0, nx1 - nx0, 0.0)  # every text reads the same way, along the long gridlines
+
+    def text(s: str, x: float, y: float, color: int) -> None:
+        e, n = EN(x, y)
+        msp.add_mtext(s, dxfattribs={"layer": layer, "color": color, "char_height": 1.0, "attachment_point": 5,
+                                     "insert": (e, n, z), "text_direction": direction})
+
+    if lift.grid_labels:  # one side only: past the +y end of x-grids and the -x end of y-grids
+        for g, x in lift.grids_x.items():
+            text(str(g), x, y1 + 800.0, 256)
+        for g, y in lift.grids_y.items():
+            text(str(g), x0 - 800.0, y, 256)
+    if lift.label:
+        text(lift.label, (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, 1)
 
 
 def render_dxf(dxf: Path, png: Path) -> Path:
