@@ -8,6 +8,7 @@ from pathlib import Path
 import ezdxf
 import numpy as np
 import pymupdf
+from ezdxf.math import bulge_center, bulge_radius
 
 from . import sheet as sh
 from .checks import FAILING, Result, embed_z, sheet_status
@@ -81,6 +82,84 @@ def write_csv(lift: Lift, path: Path) -> Path:
     return path
 
 
+def _ring_bulges(p, ring) -> list[float]:
+    """Bulge per vertex of this ring. Only the pour outline carries bulges; holes stay straight."""
+    stored = getattr(p, "bulges", None)
+    if stored and ring is p.vertices:
+        out = [float(b) for b in stored]
+        if len(out) < len(ring):
+            out.extend([0.0] * (len(ring) - len(out)))
+        return out[:len(ring)]
+    return [0.0] * len(ring)
+
+
+def _sample_bulge_3d(p0, p1, z0, z1, bulge, max_sagitta_m: float = 0.0005):
+    """Chord one DXF bulge. Coordinates are metres; sagitta limit is 0.5 mm."""
+    if abs(bulge) < 1e-12:
+        return [(p0[0], p0[1], z0), (p1[0], p1[1], z1)]
+    centre = bulge_center(p0, p1, bulge)
+    radius = abs(float(bulge_radius(p0, p1, bulge)))
+    sweep = 4.0 * math.atan(bulge)
+    if radius < 1e-12 or abs(sweep) < 1e-12:
+        return [(p0[0], p0[1], z0), (p1[0], p1[1], z1)]
+    ratio = max_sagitta_m / radius
+    if ratio >= 2.0:
+        step = abs(sweep)
+    else:
+        step = 2.0 * math.acos(max(-1.0, min(1.0, 1.0 - ratio)))
+    n = max(1, math.ceil(abs(sweep) / max(step, 1e-12) - 1e-12))
+    a0 = math.atan2(p0[1] - float(centre.y), p0[0] - float(centre.x))
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        ang = a0 + t * sweep
+        pts.append((float(centre.x) + radius * math.cos(ang), float(centre.y) + radius * math.sin(ang),
+                    z0 + t * (z1 - z0)))
+    pts[0] = (p0[0], p0[1], z0)
+    pts[-1] = (p1[0], p1[1], z1)
+    return pts
+
+
+def _write_ring_dxf(msp, pts_en, zs, bulges, closed: bool, layer: str, bylayer: dict) -> None:
+    """Write one ring.
+
+    A curve that sits at one elevation is an LWPOLYLINE with the real bulge, so CAD gets
+    the arc. A curve that changes elevation is chorded to 0.5 mm sagitta and written as a
+    3D polyline. Straight rings stay 3D polylines, same as before.
+    """
+    if layer not in msp.doc.layers:
+        msp.doc.layers.add(layer, color=7)
+    n = len(pts_en)
+    use = list(bulges) if bulges else []
+    need = n if closed else max(0, n - 1)
+    if len(use) < need:
+        use.extend([0.0] * (need - len(use)))
+    use = use[:need]
+    curved = any(abs(b) > 1e-12 for b in use)
+    if not curved:
+        msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zs)], close=closed,
+                           dxfattribs={"layer": layer, **bylayer})
+        return
+    if zs and max(zs) - min(zs) < 1e-6:
+        packed = []
+        for i, (east, north) in enumerate(pts_en):
+            packed.append((east, north, use[i] if i < len(use) else 0.0))
+        msp.add_lwpolyline(packed, format="xyb", close=closed,
+                           dxfattribs={"layer": layer, "elevation": zs[0], **bylayer})
+        return
+    pts3 = []
+    count = n if closed else n - 1
+    for i in range(count):
+        j = (i + 1) % n
+        piece = _sample_bulge_3d(pts_en[i], pts_en[j], zs[i], zs[j], use[i] if i < len(use) else 0.0)
+        pts3.extend(piece if not pts3 else piece[1:])
+    if closed and len(pts3) >= 2 and math.hypot(pts3[0][0] - pts3[-1][0], pts3[0][1] - pts3[-1][1]) < 1e-9:
+        pts3 = pts3[:-1]
+        msp.add_polyline3d(pts3, close=True, dxfattribs={"layer": layer, **bylayer})
+    else:
+        msp.add_polyline3d(pts3, close=False, dxfattribs={"layer": layer, **bylayer})
+
+
 def _aci_layer(doc, name: str, color: int) -> None:
     """ACI colour only. No true-colour / RGB, so TBC and Trimble Access honour the index."""
     if name in doc.layers:
@@ -129,8 +208,14 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             else:
                 bottom = role == "us"
                 for ring in _rings(p):
-                    pts = [(*EN(x, y), _z(p, x, y, bottom, zmin)) for _, x, y in ring]
-                    msp.add_polyline3d(pts, close=True, dxfattribs={"layer": lname, **bylayer})
+                    pts_en = [EN(x, y) for _, x, y in ring]
+                    zz = [_z(p, x, y, bottom, zmin) for _, x, y in ring]
+                    bulges = _ring_bulges(p, ring)
+                    if any(abs(b) > 1e-12 for b in bulges):
+                        _write_ring_dxf(msp, pts_en, zz, bulges, True, lname, bylayer)
+                    else:
+                        msp.add_polyline3d([(*xy, z) for xy, z in zip(pts_en, zz)], close=True,
+                                           dxfattribs={"layer": lname, **bylayer})
         c = p.polygon.centroid
         msp.add_text(p.name, height=0.25, dxfattribs={"layer": "LD-TEXT"}).set_placement(
             (*EN(c.x, c.y), _z(p, c.x, c.y, False, zmin)))
