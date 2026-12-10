@@ -179,3 +179,22 @@ def test_wall_example_checks_clean_and_catches_a_wrong_head(tmp_path):
     rep = (tmp_path / "bad" / "synthetic-wall-report.md").read_text(encoding="utf-8")
     assert "section edge W1-OPENING" in rep  # the drawn window is a different shape
     assert "prints 102.6" in rep  # and the printed head no longer matches the spec
+
+
+def test_window_edges_are_checked_when_the_wall_is_cast_with_its_footing(tmp_path):
+    """A window's hole is not concrete, even when the wall is in a monolith with another pour."""
+    lift = _lift(tmp_path, _opening().replace('pour = "WALL"', 'pour = "WALL"') + """
+[[pour]]
+name = "FTG"
+outline = [{ n = "a", x = -500, y = -500 }, { n = "b", x = 8500, y = -500 }, { n = "c", x = 8500, y = 900 }, { n = "d", x = -500, y = 900 }]
+bot = 99.000
+toc = 100.000
+[[contact]]
+pours = ["WALL", "FTG"]
+""")
+    from liftdraft.seccheck import _interior_edges, model_cut
+    cut = model_cut(lift, {"p0": (-1000, 200), "p1": (9000, 200), "register": []})
+    inside = _interior_edges(cut, lift)
+    labels = {cut.segments[i][4] for i in inside}
+    assert not any("OPENING" in lab for lab in labels), labels
+    assert any(lab.startswith("WALL") or lab.startswith("FTG") for lab in labels)  # the wall/footing interface

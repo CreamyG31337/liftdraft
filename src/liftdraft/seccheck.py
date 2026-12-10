@@ -75,19 +75,23 @@ def _interior_edges(cut: SectionCut, lift: Lift) -> set[int]:
     A face between two pours placed together (a valley between falls, a stem cast with its
     footing) is not drawn on a section, so it must not be asked for.
     """
-    from shapely.geometry import LineString, Point
+    from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import polygonize, unary_union
 
     if not cut.owners or len(cut.owners) != len(cut.segments):
         return set()
     mono = _monoliths(lift)
-    groups: dict[int, list] = {}
+    per_owner: dict[str, list] = {}
     for (s0, z0, s1, z1, _lab), own in zip(cut.segments, cut.owners):
-        groups.setdefault(mono.get(own, -1), []).append(LineString([(s0, z0 * 1000.0), (s1, z1 * 1000.0)]))
-    solids = {}
-    for gid, lines in groups.items():
-        polys = list(polygonize(unary_union(lines)))
-        solids[gid] = unary_union(polys) if polys else None
+        per_owner.setdefault(own, []).append(LineString([(s0, z0 * 1000.0), (s1, z1 * 1000.0)]))
+    by_group: dict[int, list] = {}
+    for own, lines in per_owner.items():
+        # even-odd: polygonize also returns the face inside a window's ring, which is not concrete
+        solid = Polygon()
+        for face in polygonize(unary_union(lines)):
+            solid = solid.symmetric_difference(Polygon(face.exterior))
+        by_group.setdefault(mono.get(own, -1), []).append(solid)
+    solids = {gid: unary_union(parts) for gid, parts in by_group.items()}
     out = set()
     for i, ((s0, z0, s1, z1, _lab), own) in enumerate(zip(cut.segments, cut.owners)):
         solid = solids.get(mono.get(own, -1))
