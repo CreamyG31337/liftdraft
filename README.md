@@ -54,6 +54,28 @@ Outputs: DXF in site coordinates (3D polylines at TOC, or a US / TO / VERT wiref
 ACI colours, no RGB override), a stake-out CSV (`P,N,E,Z,Code`), the highlighted sheet PDF (one page or several;
 highlights carry comments: open it in Bluebeam), a plan PNG of the DXF, and `report.md` with the RFI list.
 
+## Setting-out tolerances and as-builts: `asbuilt`
+
+Every stake point can carry a tolerance: radial in plan (`h`), or split `along` / `across` an axis (a gate
+line, a rail: tight across, looser along), vertical (`v`), and `relative` for a group set as a template (each
+anchor may be 10 mm off, but they must sit within 3 mm of each other). Name classes once and give each embed,
+opening, recess or pour a `tolerance`; `[tolerance.setout]` covers everything else.
+
+- `check` writes `<lift>-setout.csv`: P, N, E, Z, code, group and the tolerance, the axis as a grid bearing.
+  `[output] tol_in_code = true` also appends it to the stake codes (`AB-3 AB D25 H10 V10 R3`), so it shows on the
+  data collector.
+- `asbuilt lift.toml shots.csv` matches each design point to a shot (by code, by point name, by number with
+  `--by-number`, or nearest in 3D, so the sill and head of a jamb are told apart), splits each miss into along /
+  across / plan / level, and compares it with that point's tolerance. Groups with a `relative` tolerance are moved
+  and turned onto the design as one piece and what's left at each point is compared with it; a point that is far
+  out is set aside so it can't hide a second bad one. Writes a table, a report and a plan with the misses drawn
+  100x. Exit 1 when anything is out (`--require-all`: also when a point with a tolerance wasn't shot).
+
+```
+python -m liftdraft check   examples/synthetic/gate_sill.toml
+python -m liftdraft asbuilt examples/synthetic/gate_sill.toml examples/synthetic/gate_sill_shots.csv
+```
+
 ## Two drafters: `compare`
 
 Puts a point on every vertex of two DXF/CSV files and matches them to the mm. It works on any linework: a
@@ -69,6 +91,7 @@ python -m liftdraft view    lift.toml [--at P1.sw] [--radius-mm 2000] [--dpi 300
 python -m liftdraft inspect lift.toml [--dist A B] [--angle A V B] [--perp P A B]
 python -m liftdraft check   lift.toml [--out folder]           build + check + highlighted sheet; exit 1 while red/amber
 python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z] [--mode vertices|edges] [--layer L] [--exclude-layer L]
+python -m liftdraft asbuilt lift.toml shots.csv [--radius-mm 100] [--by-number] [--only GROUP] [--require-all]
 ```
 
 `view` draws the drafted linework on the sheet. `--at` zooms to one corner. `inspect` prints lengths, bearings,
@@ -153,6 +176,11 @@ name = "..."
 [levels]           FF = 102.500                    a named elevation that is not a pour surface
 [grids.x] / [grids.y]   A = 0, B = "@A+6000"
 [tolerance]        dim_mm = 0.5, elev_mm = 1, grade_pct = 0.05, tie_mm = 5, near_gap_mm = 50
+[tolerance.class.NAME]   setting-out tolerance, mm +/-: h (plan, radial) or along / across with axis =
+                   degrees (ccw from local +x) or two points (a rail or pipe uses its own line); v; relative
+[tolerance.setout] the same keys: the tolerance of every stake point without its own
+any [[pour]] / [[embed]] / [[opening]] / [[recess]]:  tolerance = "NAME" or { h = 3, v = 2 }
+[output]           tol_in_code = true: stake codes end with the tolerance (H3 V2, A5 X1.5 V1, R3)
 [[pour]]           name, outline = [{ n = "sw", x = "@A-300", y = "@1-300" }, ...], toc = 181.25 | { fit = "elev" } |
                    { at = "sw", z = 181.25, grade_x = -1.0, grade_y = 0 }
                    bot = 100.000 (m) and/or thickness = 1000 (mm). toc only is unchanged.

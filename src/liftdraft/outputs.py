@@ -127,7 +127,12 @@ def write_csv(lift: Lift, path: Path) -> Path:
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["P", "N", "E", "Z", "Code"])
-        for p, N, E, z, code in stake_points(lift):
+        if lift.tol_in_code:
+            from .setout import setout_points
+            rows = [(s.p, s.N, s.E, s.z, f"{s.code} {s.tol.label()}" if s.tol else s.code) for s in setout_points(lift)]
+        else:
+            rows = stake_points(lift)
+        for p, N, E, z, code in rows:
             w.writerow([p, f"{N:.4f}", f"{E:.4f}", "" if z is None else f"{z:.4f}", code])
     return path
 

@@ -6,6 +6,7 @@
     python -m liftdraft compare a.dxf b.dxf [--tol-mm 1] [--z]          two drafters, vertex by vertex
     python -m liftdraft view    lift.toml [--at P1.sw] [--radius-mm 2000]   overlay drafted linework on the sheet
     python -m liftdraft inspect lift.toml [--dist A B] [--angle A V B] [--perp P A B]
+    python -m liftdraft asbuilt lift.toml shots.csv [--radius-mm 100] [--by-number] [--out folder]
 """
 from __future__ import annotations
 
@@ -64,6 +65,9 @@ def cmd_check(a) -> int:
     files = {}
     files["DXF (site coords)"] = outputs.write_dxf(lift, out / f"{lift.name}.dxf")
     files["stake points P,N,E,Z,Code"] = outputs.write_csv(lift, out / f"{lift.name}-points.csv")
+    from . import setout
+    if setout.has_tolerances(lift):
+        files["setting-out sheet with tolerances"] = setout.write_setout_csv(lift, out / f"{lift.name}-setout.csv")
     try:
         files["plan PNG of the DXF"] = outputs.render_dxf(files["DXF (site coords)"], out / f"{lift.name}-plan.png",
                                                             paper=getattr(a, "paper", "letter"))
@@ -186,6 +190,46 @@ def cmd_compare(a) -> int:
     return 0 if counts.get("OFF", 0) + counts.get("ONLY_A", 0) + counts.get("ONLY_B", 0) == 0 else 1
 
 
+def cmd_asbuilt(a) -> int:
+    from . import setout
+    try:
+        lift = load(a.spec)
+    except (SpecError, KeyError) as e:
+        print(f"spec problem: {e}", file=sys.stderr)
+        return 2
+    shots = setout.read_shots(a.shots, a.order)
+    if not shots:
+        print(f"no shots read from {a.shots}", file=sys.stderr)
+        return 2
+    design = setout.setout_points(lift)
+    if a.only:
+        design = [d for d in design if d.group in a.only or d.owner in a.only]
+    misses, extra = setout.match(design, shots, a.radius_mm, a.by_number)
+    setout.assess(lift, misses)
+    fits = setout.group_fits(lift, misses)
+    out = Path(a.out) if a.out else lift.path.parent / f"{lift.path.stem}-asbuilt"
+    files = setout.write_asbuilt(lift, misses, extra, fits, out)
+    counts: dict[str, int] = {}
+    for m in misses:
+        counts[m.status] = counts.get(m.status, 0) + 1
+    print(f"{len(shots)} shots, {len(design)} design points: " + "  ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    for m in misses:
+        if m.status == "OUT":
+            print(f"  OUT  {m.design.name:14} {m.why}")
+    for g in fits:
+        shape = ", ".join(f"{n} {r:.1f}" for n, r in (g.out_of_shape or []))
+        print(f"  group {g.group}: shift {g.shift_mm:.1f} mm, rotation {g.rotation_deg:+.3f} deg, relative {g.tol:g}: "
+              f"{g.status}" + (f" (out of shape: {shape})" if shape else ""))
+    if extra:
+        print(f"  {len(extra)} shot(s) match no design point (listed in the report)")
+    for k, v in files.items():
+        print(f"{k}: {v}")
+    bad = any(m.status == "OUT" for m in misses) or any(g.status == "OUT" for g in fits)
+    if a.require_all and any(m.status == "NOT SHOT" for m in misses if m.design.tol is not None):
+        bad = True
+    return 1 if bad else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="liftdraft", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -222,6 +266,16 @@ def main(argv=None) -> int:
     p.add_argument("--angle", nargs=3, metavar=("A", "V", "B"))
     p.add_argument("--perp", nargs=3, metavar=("P", "A", "B"))
     p.set_defaults(fn=cmd_inspect)
+    p = sub.add_parser("asbuilt", help="check as-built shots against the design points and their tolerances")
+    p.add_argument("spec")
+    p.add_argument("shots", help="CSV of P,N,E,Z,Code (header row optional)")
+    p.add_argument("--order", default="PNEZD", help="column order when the CSV has no header (default PNEZD)")
+    p.add_argument("--radius-mm", type=float, default=100.0, help="nearest-shot search radius, 3D mm (default 100)")
+    p.add_argument("--by-number", action="store_true", help="match shot P to the design point number first")
+    p.add_argument("--only", action="append", help="only this group or object (repeatable), e.g. --only AB")
+    p.add_argument("--require-all", action="store_true", help="fail when a point with a tolerance was not shot")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_asbuilt)
     p = sub.add_parser("compare", help="vertex-by-vertex comparison of two DXF/CSV files")
     p.add_argument("a")
     p.add_argument("b")

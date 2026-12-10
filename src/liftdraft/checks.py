@@ -611,9 +611,16 @@ def _check_recesses(lift: Lift, out: list[Result]) -> None:
             out.append(Result("recess", "ERROR", f"recess {r.name} overlaps recess {s.name}"))
     for r in lift.recesses:
         for e in lift.embeds:
-            if e.x2 is None and e.kind != "plate" and r.polygon.contains(Point(e.x, e.y)):
-                out.append(Result("recess", "WARN", f"{e.name} is in recess {r.name}",
-                                  note="an embed inside the trench: confirm it is set to the trench floor"))
+            if e.x2 is not None or e.kind == "plate" or not r.polygon.contains(Point(e.x, e.y)):
+                continue
+            fl = r.floor.z(e.x, e.y)
+            if e.top is None:
+                out.append(Result("recess", "WARN", f"{e.name} is in recess {r.name}", note=(
+                    "its height comes from the slab top (proj), but it stands on the recess floor "
+                    f"(EL {fl:.3f}): give top = <m>")))
+            elif e.top < fl - 0.0005:
+                out.append(Result("recess", "ERROR", f"{e.name} top is below the floor of {r.name}", fl, e.top, "m",
+                                  [], "the embed is buried under the recess floor"))
 
 
 def _check_openings(lift: Lift, out: list[Result]) -> None:
