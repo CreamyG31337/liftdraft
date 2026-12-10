@@ -306,12 +306,14 @@ class SectionCut:
         return dist(self.p0, self.p1)
 
 
-def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] | None = None) -> SectionCut:
+def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] | None = None,
+                openings: list | None = None) -> SectionCut:
     """Cut pours and battered solids with the vertical plane through p0 -> p1.
 
-    A pour becomes the quadrilateral of its bottom and top along the chord. A battered
-    solid shows the bottom chord, the top chord, and the sloping ends. A sleeve that
-    crosses the plane becomes a circle at the centreline elevation.
+    A pour becomes the quadrilateral of its bottom and top along the chord; a pour with a
+    batter shows its sloping faces. A battered solid shows the bottom chord, the top chord,
+    and the sloping ends. A sleeve that crosses the plane becomes a circle at the centreline
+    elevation. `openings` (spec Openings) are cut out of their host pour's slice.
     """
     a = p0 if isinstance(p0, Pt) else Pt(float(p0[0]), float(p0[1]))
     b = p1 if isinstance(p1, Pt) else Pt(float(p1[0]), float(p1[1]))
@@ -333,7 +335,10 @@ def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] |
         elif isinstance(item, BatteredSolid):
             segments.extend(_slice_batter(item, a, b, station))
         elif isinstance(item, Pour) or (hasattr(item, "polygon") and hasattr(item, "name")):
-            segments.extend(_slice_pour(item, a, b, station))
+            segs = _slice_pour(item, a, b, station)
+            if openings:
+                segs = _subtract_openings(segs, openings, item.name, a, b, station)
+            segments.extend(segs)
     circles = []
     for em in sleeves:
         hit = intersect_lines(line(em.start, em.end), cut, infinite=False)
@@ -368,6 +373,10 @@ def _slice_pour(pour, p0: Pt, p1: Pt, station) -> list[tuple[float, float, float
     if pour.bot is None and pour.toc is None:
         return []
     cut = LineString([(p0.x, p0.y), (p1.x, p1.y)])
+    if getattr(pour, "to_vertices", None) and pour.bot is not None and pour.toc is not None:
+        battered = _slice_battered_pour(pour, cut, station)
+        if battered:
+            return battered
     out = []
     for geom in _lines_of(pour.polygon.intersection(cut)):
         coords = list(geom.coords)
@@ -390,6 +399,109 @@ def _slice_pour(pour, p0: Pt, p1: Pt, station) -> list[tuple[float, float, float
         out.append((s1, zt1, s0, zt0, f"{name}-TO"))
         out.append((s0, zt0, s0, zb0, f"{name}-VERT"))
     return out
+
+
+def _chords(polygon: Polygon, cut: LineString, station) -> list[tuple[float, float, tuple, tuple]]:
+    """(s0, s1, xy0, xy1) for each piece of the cut line inside the polygon, s0 < s1."""
+    out = []
+    for geom in _lines_of(polygon.intersection(cut)):
+        coords = list(geom.coords)
+        if len(coords) < 2:
+            continue
+        a, b = coords[0][:2], coords[-1][:2]
+        s0, s1 = station(*a), station(*b)
+        if s1 < s0:
+            s0, s1, a, b = s1, s0, b, a
+        if s1 - s0 > 1e-6:
+            out.append((s0, s1, a, b))
+    return sorted(out)
+
+
+def _slice_battered_pour(pour, cut: LineString, station) -> list[tuple[float, float, float, float, str]]:
+    """A battered pour cut square or skew: the bottom chord at U/S, the top chord at TOC, sloping ends.
+
+    Each bottom chord is paired with the top chord that overlaps it most. A cut that only
+    catches the bottom (it passes outside the battered-in top) returns [] and the caller
+    falls back to the plain slice.
+    """
+    bottom = _chords(pour.polygon, cut, station)
+    top = _chords(Polygon([(x, y) for _, x, y in pour.to_vertices]), cut, station)
+    if not bottom or not top:
+        return []
+    name = pour.name
+    out = []
+    for s0, s1, a, b in bottom:
+        best = max(top, key=lambda t: min(s1, t[1]) - max(s0, t[0]))
+        t0, t1, ta, tb = best
+        zb0, zb1 = pour.bot.z(*a), pour.bot.z(*b)
+        zt0, zt1 = pour.toc.z(*ta), pour.toc.z(*tb)
+        out.append((s0, zb0, s1, zb1, f"{name}-US"))
+        out.append((s1, zb1, t1, zt1, f"{name}-BATTER"))
+        out.append((t1, zt1, t0, zt0, f"{name}-TO"))
+        out.append((t0, zt0, s0, zb0, f"{name}-BATTER"))
+    return out
+
+
+def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station):
+    """Take openings out of one pour's slice. Segments stay labelled where they survive.
+
+    Works in (station mm, elevation mm). Edges made by an opening are labelled `<opening>-OPENING`.
+    """
+    from shapely.geometry import box as _box
+    from shapely.ops import unary_union
+
+    mine = [o for o in openings if o.pour == pour_name]
+    if not mine or not segments:
+        return segments
+    cut = LineString([(a.x, a.y), (b.x, b.y)])
+    holes = []
+    for o in mine:
+        for s0, s1, _a, _b in _chords(o.footprint, cut, station):
+            holes.append((o.name, _box(s0, o.sill * 1000.0, s1, o.head * 1000.0)))
+    if not holes:
+        return segments
+    # rebuild the slice polygons from the labelled segments: each closed loop of 4+ segments
+    loops, cur = [], []
+    for seg in segments:
+        cur.append(seg)
+        s_start, z_start = cur[0][0], cur[0][1]
+        if len(cur) >= 3 and abs(seg[2] - s_start) < 1e-6 and abs(seg[3] - z_start) < 1e-9:
+            loops.append(cur)
+            cur = []
+    if cur:
+        loops.append(cur)
+    out = []
+    for loop in loops:
+        ring = [(s, z * 1000.0) for s, z, *_ in loop]
+        solid = Polygon(ring)
+        if not solid.is_valid or solid.area < 1e-6:
+            out.extend(loop)
+            continue
+        cutaway = unary_union([h for _n, h in holes if h.intersects(solid)])
+        if cutaway.is_empty:
+            out.extend(loop)
+            continue
+        rest = solid.difference(cutaway)
+        polys = list(rest.geoms) if rest.geom_type == "MultiPolygon" else [rest] if rest.geom_type == "Polygon" else []
+        for poly in polys:
+            for r in (poly.exterior, *poly.interiors):
+                pts = list(r.coords)
+                for (s0, z0), (s1, z1) in zip(pts, pts[1:]):
+                    out.append((s0, z0 / 1000.0, s1, z1 / 1000.0,
+                                _label_for((s0, z0), (s1, z1), loop, holes, pour_name)))
+    return out
+
+
+def _label_for(p, q, loop, holes, pour_name: str) -> str:
+    """The original segment's label if this edge lies along it, else the opening that made it."""
+    m = LineString([p, q]).interpolate(0.5, normalized=True)
+    for s0, z0, s1, z1, lab in loop:
+        if LineString([(s0, z0 * 1000.0), (s1, z1 * 1000.0)]).distance(m) < 1e-3:
+            return lab
+    for name, h in holes:
+        if h.exterior.distance(m) < 1e-3:
+            return f"{name}-OPENING"
+    return f"{pour_name}-EDGE"
 
 
 def _ring_hit(poly: Polyline3D, p0: Pt, p1: Pt, station):
@@ -525,49 +637,55 @@ def render_section_overlay(pdf, page: int, reg_pairs: list[tuple[tuple[float, fl
     return out_png
 
 
-class _Mapper:
-    def __init__(self, ah, bh, av, bv):
-        self.ah, self.bh, self.av, self.bv = ah, bh, av, bv
-        self.scale_h = ah
+class SectionMap:
+    """(station mm, elevation m) <-> PDF points for one registered section view.
 
-    def __call__(self, s_mm: float, z_m: float) -> tuple[float, float]:
-        z_mm = z_m * 1000.0
-        return self.ah * s_mm + self.bh, self.av * z_mm + self.bv
+    True scale (vertical and horizontal agree within 2 %) uses the same similarity as
+    `sheet.register`, so a section drawn slightly rotated still lands. A stretched
+    section fits the two axes separately and reports the exaggeration.
+    """
+
+    def __init__(self, pairs):
+        from . import sheet as sh
+
+        if len(pairs) < 2:
+            raise ValueError("section overlay needs at least two registration pairs")
+        ss = [p[1][0] for p in pairs]
+        zs = [p[1][1] for p in pairs]
+        xs = [p[0][0] for p in pairs]
+        ys = [p[0][1] for p in pairs]
+        ah, bh = _fit_1d(ss, xs)
+        if max(zs) - min(zs) > 1.0:
+            av, bv = _fit_1d(zs, ys)
+            exag = abs(av) / abs(ah) if abs(ah) > 1e-12 else None
+        else:
+            av = -abs(ah) if ah else -1.0
+            bv = ys[0] - av * zs[0]
+            exag = 1.0
+        self.exag = exag
+        self.reg = sh.register(pairs) if exag is not None and abs(exag - 1.0) <= 0.02 else None
+        self.ah, self.bh, self.av, self.bv = ah, bh, av, bv
+        self.scale_h = self.reg.pt_per_mm if self.reg is not None else ah
+        self.scale_v = self.reg.pt_per_mm if self.reg is not None else abs(av)
+
+    def to_pdf(self, s_mm: float, z_m: float) -> tuple[float, float]:
+        if self.reg is not None:
+            return self.reg.to_pdf(s_mm, z_m * 1000.0)
+        return self.ah * s_mm + self.bh, self.av * z_m * 1000.0 + self.bv
+
+    __call__ = to_pdf
+
+    def to_model(self, px: float, py: float) -> tuple[float, float]:
+        """PDF point -> (station mm, elevation mm)."""
+        if self.reg is not None:
+            return self.reg.to_local(px, py)
+        return (px - self.bh) / self.ah, (py - self.bv) / self.av
 
 
 def _section_mapper(pairs):
-    """Map (station mm, elevation m) to PDF points.
-
-    When the horizontal and vertical scales agree, placement is the same similarity
-    `sheet.register` uses. When a section is stretched vertically, the two scales are
-    fitted separately and the ratio is reported.
-    """
-    from . import sheet as sh
-
-    if len(pairs) < 2:
-        raise ValueError("section overlay needs at least two registration pairs")
-    ss = [p[1][0] for p in pairs]
-    zs = [p[1][1] for p in pairs]
-    xs = [p[0][0] for p in pairs]
-    ys = [p[0][1] for p in pairs]
-    ah, bh = _fit_1d(ss, xs)
-    spanned = max(zs) - min(zs) > 1.0
-    if spanned:
-        av, bv = _fit_1d(zs, ys)
-        exag = abs(av) / abs(ah) if abs(ah) > 1e-12 else None
-    else:
-        av = -abs(ah) if ah else -1.0
-        bv = ys[0] - av * zs[0]
-        exag = 1.0
-    if exag is not None and abs(exag - 1.0) <= 0.02:
-        reg = sh.register(pairs)
-        scale_h = reg.pt_per_mm
-
-        def mapper(s_mm, z_m, _reg=reg):
-            return _reg.to_pdf(s_mm, z_m * 1000.0)
-
-        return mapper, exag, scale_h
-    return _Mapper(ah, bh, av, bv), exag, ah
+    """(mapper, exaggeration, horizontal pt per mm). Kept for callers of the old API."""
+    m = SectionMap(pairs)
+    return m, m.exag, m.scale_h
 
 
 def _fit_1d(src, dst) -> tuple[float, float]:

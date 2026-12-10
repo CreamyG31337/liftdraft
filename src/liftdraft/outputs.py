@@ -515,8 +515,7 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
 
 def _overlay_sections(doc, index, lift: Lift, ocg) -> None:
     """Draw a live section cut on any sheet page that carries section_cut."""
-    from .cad import Pt
-    from .cad3d import _section_mapper, cut_section
+    from .cad3d import _section_mapper
 
     for sp in lift.sheet.pages or []:
         sc = getattr(sp, "section_cut", None)
@@ -529,16 +528,8 @@ def _overlay_sections(doc, index, lift: Lift, ocg) -> None:
         if key not in index:
             continue
         pg = doc[index[key]]
-        sleeves = []
-        try:
-            from .cad3d import HorizontalEmbed
-            for e in lift.embeds:
-                if e.x2 is None or e.cl_z is None:
-                    continue
-                sleeves.append(HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z, e.dia))
-        except Exception:
-            sleeves = []
-        cut = cut_section(lift.pours, Pt(*sc["p0"]), Pt(*sc["p1"]), sleeves)
+        from .seccheck import model_cut
+        cut = model_cut(lift, sc)
         mapper, exag, scale_h = _section_mapper(sc["register"])
         shape = pg.new_shape()
         for s0, z0, s1, z1, _lab in cut.segments:

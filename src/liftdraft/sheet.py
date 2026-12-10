@@ -329,6 +329,55 @@ def segments(pdf: str | Path, page: int = 1) -> np.ndarray:
     return np.array(segs, dtype=float).reshape(-1, 4)
 
 
+def strokes(pdf: str | Path, page: int = 1, clip: tuple[float, float, float, float] | None = None):
+    """Stroked linework as (segments (n, 4) x0 y0 x1 y1, widths (n,), colours list of rgb or None).
+
+    Unlike `segments`, Bezier curves are flattened (8 chords each) so drawn arcs take part,
+    and each segment keeps its line width and stroke colour for filtering. Fill-only paths
+    (hatch solids, text-like glyph fills) are skipped. `clip` keeps paths whose box touches it.
+    """
+    doc = pymupdf.open(pdf)
+    pg = doc[page - 1]
+    segs, widths, cols = [], [], []
+    cr = pymupdf.Rect(*clip) if clip else None
+    for path in pg.get_drawings():
+        if path.get("type") == "f":
+            continue
+        if cr is not None:
+            r = pymupdf.Rect(path["rect"]) + (-1, -1, 1, 1)  # a pure horizontal/vertical line has a zero-size box
+            if not r.intersects(cr):
+                continue
+        w = float(path.get("width") or 0.0)
+        c = path.get("color")
+        here = []
+        for it in path["items"]:
+            if it[0] == "l":
+                here.append((it[1].x, it[1].y, it[2].x, it[2].y))
+            elif it[0] == "re":
+                r = it[1]
+                here += [(r.x0, r.y0, r.x1, r.y0), (r.x1, r.y0, r.x1, r.y1),
+                         (r.x1, r.y1, r.x0, r.y1), (r.x0, r.y1, r.x0, r.y0)]
+            elif it[0] == "qu":
+                q = it[1]
+                pts = [q.ul, q.ur, q.lr, q.ll, q.ul]
+                here += [(a.x, a.y, b.x, b.y) for a, b in zip(pts, pts[1:])]
+            elif it[0] == "c":
+                p0, c1, c2, p3 = it[1], it[2], it[3], it[4]
+                prev = (p0.x, p0.y)
+                for k in range(1, 9):
+                    t = k / 8
+                    u = 1 - t
+                    x = u ** 3 * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t ** 3 * p3.x
+                    y = u ** 3 * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t ** 3 * p3.y
+                    here.append((prev[0], prev[1], x, y))
+                    prev = (x, y)
+        segs += here
+        widths += [w] * len(here)
+        cols += [tuple(c) if c else None] * len(here)
+    doc.close()
+    return np.array(segs, dtype=float).reshape(-1, 4), np.array(widths, dtype=float), cols
+
+
 def circles(pdf: str | Path, page: int = 1) -> np.ndarray:
     """Centres and radii (n, 3) of closed curved paths (circles drawn as Beziers)."""
     doc = pymupdf.open(pdf)

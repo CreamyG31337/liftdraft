@@ -18,13 +18,14 @@ K = 72 / 25.4 / 50  # PDF points per local millimetre at 1:50
 OX, OY = 400.0, 700.0
 
 
-def main(out: Path = OUT, spec: Path = TOML) -> Path:
+def main(out: Path = OUT, spec: Path = TOML, schematic: bool = False) -> Path:
+    """schematic=True draws the old not-to-scale section, which the section check must reject."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     lift = load(spec)
     doc = pymupdf.open()
     _plan(doc.new_page(width=1224, height=792), lift)
-    _section(doc.new_page(width=1224, height=792))
+    _section(doc.new_page(width=1224, height=792), None if schematic else lift)
     doc.save(out)
     doc.close()
     return out
@@ -80,20 +81,34 @@ def _plan(pg, lift):
         pg.insert_text((x, y), text, fontsize=11, fontname="helv")
 
 
-def _section(pg):
+def _section(pg, lift=None):
+    """The section through the stem, drawn from the drafted cut at the registered section scale.
+
+    With lift=None it draws the old schematic instead (not to scale, wrong footing width), the
+    kind of picture the section check has to refuse.
+    """
     shape = pg.new_shape()
-    # Schematic section, not the plan scale: footing, then a battered stem.
+
     def line(x0, y0, x1, y1, w=0.7):
         shape.draw_line(pymupdf.Point(x0, y0), pymupdf.Point(x1, y1))
         shape.finish(width=w, color=(0, 0, 0))
 
-    line(80, 460, 520, 460)    # underside of footing, elevation 100
-    line(80, 400, 520, 400)    # top of footing, 101
-    line(140, 400, 200, 180)   # battered stem face
-    line(200, 180, 360, 180)   # top of stem
-    line(360, 180, 420, 400)   # other battered face
-    line(80, 460, 80, 400)
-    line(520, 460, 520, 400)
+    if lift is None:
+        line(80, 460, 520, 460)    # underside of footing, elevation 100
+        line(80, 400, 520, 400)    # top of footing, 101
+        line(140, 400, 200, 180)   # battered stem face
+        line(200, 180, 360, 180)   # top of stem
+        line(360, 180, 420, 400)   # other battered face
+        line(80, 460, 80, 400)
+        line(520, 460, 520, 400)
+    else:
+        from liftdraft.cad3d import SectionMap
+        from liftdraft.seccheck import model_cut
+
+        sc = next(sp.section_cut for sp in lift.sheet.pages if sp.section_cut)
+        smap = SectionMap(sc["register"])
+        for s0, z0, s1, z1, _label in model_cut(lift, sc).segments:
+            line(*smap.to_pdf(s0, z0), *smap.to_pdf(s1, z1))
     _title(pg, shape, "ABUTMENT SECTION")
     shape.commit()
     labels = [

@@ -58,6 +58,8 @@ def cmd_check(a) -> int:
     results += reg_res
     if reg is not None:
         results += outputs.overlay_fit(lift, reg)
+    from . import seccheck
+    results += seccheck.check_sections(lift)
 
     files = {}
     files["DXF (site coords)"] = outputs.write_dxf(lift, out / f"{lift.name}.dxf")

@@ -1042,7 +1042,15 @@ def _resolve_section_cut(raw, ref):
     pairs = []
     for rp in raw.get("register", []):
         pairs.append((tuple(float(v) for v in rp["pdf"]), tuple(float(v) for v in rp["at"])))
-    return {"p0": (p0.x, p0.y), "p1": (p1.x, p1.y), "register": pairs}
+    out = {"p0": (p0.x, p0.y), "p1": (p1.x, p1.y), "register": pairs}
+    known = {"p0", "p1", "register", "tol_mm", "max_gap", "box", "width", "color", "skip", "check", "query"}
+    extra = set(raw) - known
+    if extra:
+        raise SpecError(f"section_cut: unknown key(s) {', '.join(sorted(extra))} (known: {', '.join(sorted(known))})")
+    for k in ("tol_mm", "max_gap", "box", "width", "color", "skip", "check", "query"):
+        if k in raw:
+            out[k] = raw[k]
+    return out
 
 
 def _apply_batters(lift: Lift) -> None:
