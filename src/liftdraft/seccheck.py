@@ -38,7 +38,70 @@ def model_cut(lift: Lift, sc: dict) -> SectionCut:
     """The cut the overlay draws and the check measures: pours, horizontal sleeves, openings."""
     sleeves = [HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z, e.dia, cl_z2=e.cl_z2)
                for e in lift.embeds if e.x2 is not None and e.cl_z is not None and e.kind != "rail"]
-    return cut_section(lift.pours, Pt(*sc["p0"]), Pt(*sc["p1"]), sleeves, getattr(lift, "openings", None) or None)
+    cutters = list(getattr(lift, "openings", []) or []) + list(getattr(lift, "recesses", []) or [])
+    return cut_section(lift.pours, Pt(*sc["p0"]), Pt(*sc["p1"]), sleeves, cutters or None)
+
+
+def _monoliths(lift: Lift) -> dict[str, int]:
+    """Pour name -> monolith id: pours in one group or one [[contact]] are poured as one piece."""
+    parent = {p.name: p.name for p in lift.pours}
+
+    def find(n):
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    def join(a, b):
+        parent[find(a)] = find(b)
+
+    by_group: dict[str, str] = {}
+    for p in lift.pours:
+        if p.group:
+            if p.group in by_group:
+                join(p.name, by_group[p.group])
+            by_group.setdefault(p.group, p.name)
+    for c in lift.contacts:
+        names = [n for n in c if n in parent]
+        for n in names[1:]:
+            join(names[0], n)
+    roots = {}
+    return {n: roots.setdefault(find(n), len(roots)) for n in parent}
+
+
+def _interior_edges(cut: SectionCut, lift: Lift) -> set[int]:
+    """Indexes of cut segments with concrete of the same monolith on both sides.
+
+    A face between two pours placed together (a valley between falls, a stem cast with its
+    footing) is not drawn on a section, so it must not be asked for.
+    """
+    from shapely.geometry import LineString, Point
+    from shapely.ops import polygonize, unary_union
+
+    if not cut.owners or len(cut.owners) != len(cut.segments):
+        return set()
+    mono = _monoliths(lift)
+    groups: dict[int, list] = {}
+    for (s0, z0, s1, z1, _lab), own in zip(cut.segments, cut.owners):
+        groups.setdefault(mono.get(own, -1), []).append(LineString([(s0, z0 * 1000.0), (s1, z1 * 1000.0)]))
+    solids = {}
+    for gid, lines in groups.items():
+        polys = list(polygonize(unary_union(lines)))
+        solids[gid] = unary_union(polys) if polys else None
+    out = set()
+    for i, ((s0, z0, s1, z1, _lab), own) in enumerate(zip(cut.segments, cut.owners)):
+        solid = solids.get(mono.get(own, -1))
+        if solid is None or len({o for o, g in mono.items() if g == mono.get(own)}) < 2:
+            continue
+        a, b = (s0, z0 * 1000.0), (s1, z1 * 1000.0)
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        if L < 1e-6:
+            continue
+        mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        nx, ny = -(b[1] - a[1]) / L * 2.0, (b[0] - a[0]) / L * 2.0  # 2 mm either side
+        if solid.contains(Point(mx + nx, my + ny)) and solid.contains(Point(mx - nx, my - ny)):
+            out.add(i)
+    return out
 
 
 def check_sections(lift: Lift) -> list[Result]:
@@ -127,8 +190,9 @@ def check_one(lift: Lift, sc: dict, pdf, page: int, tag: str) -> list[Result]:
 
     # ---- model -> drawn: every drafted edge sits on a drawn line
     per_label: dict[str, list[tuple[float, float, float]]] = {}
-    for s0, z0, s1, z1, label in cut.segments:
-        if label in skip or math.hypot(s1 - s0, (z1 - z0) * 1000.0) < 1e-6:
+    interior = _interior_edges(cut, lift)
+    for i, (s0, z0, s1, z1, label) in enumerate(cut.segments):
+        if label in skip or i in interior or math.hypot(s1 - s0, (z1 - z0) * 1000.0) < 1e-6:
             continue
         pts, step = _samples(s0, z0 * 1000.0, s1, z1 * 1000.0, max(tol / 2.0, 1.0))
         d = _point_seg_dist(pts, drawn).min(1)

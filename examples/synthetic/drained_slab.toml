@@ -1,0 +1,199 @@
+# Synthetic slab draining to a trench. Two falls meet in a valley; the trench crosses both.
+# Made-up coordinates, N 1000 / E 2000.
+# python examples/make_drained_slab.py
+# python -m liftdraft check examples/synthetic/drained_slab.toml
+
+name = "synthetic-drained-slab"
+
+[[sheet]]                      # plan, 1:50
+id = "P1"
+file = "drained_slab.pdf"
+page = 1
+scale = "1:50"
+snap = false
+register = [
+  { pdf = [300, 560], at = "S1.a" },
+  { pdf = [640.157, 560], at = "S2.b" },
+]
+
+[[sheet]]                      # section A-A across the trench at x = 1500; 1:50 across, 1:10 up
+id = "P2"
+file = "drained_slab.pdf"
+page = 2
+section_cut = { p0 = [1500, -500], p1 = [1500, 6500], register = [{ pdf = [250, 520], at = [0, 99500] }, { pdf = [646.850, 520], at = [7000, 99500] }, { pdf = [250, 378.268], at = [0, 100000] }] }
+
+[[sheet]]                      # section B-B along the trench centreline
+id = "P3"
+file = "drained_slab.pdf"
+page = 3
+section_cut = { p0 = [-500, 350], p1 = [6500, 350], register = [{ pdf = [250, 520], at = [0, 99500] }, { pdf = [646.850, 520], at = [7000, 99500] }, { pdf = [250, 378.268], at = [0, 100000] }] }
+
+[site]
+origin = { at = [0, 0], N = 1000.000, E = 2000.000 }
+bearing_deg = 0
+
+[tolerance]
+dim_mm = 0.5
+elev_mm = 1
+grade_pct = 0.01
+
+[[pour]]                       # west fall: down 1 % to the trench side, down 0.5 % to the valley
+name = "S1"
+layer = "SLAB"
+group = "slab"
+outline = [{ n = "a", x = 0, y = 0 }, { n = "b", x = 3000, y = 0 }, { n = "c", x = 3000, y = 6000 }, { n = "d", x = 0, y = 6000 }]
+toc = { at = [3000, 0], z = 100.000, grade_x = -0.5, grade_y = 1.0 }
+bot = 99.600
+
+[[pour]]                       # east fall: the mirror image
+name = "S2"
+layer = "SLAB"
+group = "slab"
+outline = [{ n = "a", x = 3000, y = 0 }, { n = "b", x = 6000, y = 0 }, { n = "c", x = 6000, y = 6000 }, { n = "d", x = 3000, y = 6000 }]
+toc = { at = [3000, 0], z = 100.000, grade_x = 0.5, grade_y = 1.0 }
+bot = 99.600
+
+[[contact]]                    # one pour, two falls: the tops must meet along the valley
+pours = ["S1", "S2"]
+continuous = true
+
+[[recess]]                     # the trench, across both falls; its floor falls 0.5 % to the west end
+name = "T1"
+pour = ["S1", "S2"]
+outline = [{ n = "a", x = 300, y = 200 }, { n = "b", x = 5700, y = 200 }, { n = "c", x = 5700, y = 500 }, { n = "d", x = 300, y = 500 }]
+floor = { at = "b", z = 99.850, grade_x = 0.5 }
+min_cover = 150
+code = "TRENCH"
+
+# ---- plan, page 1
+[[dim]]
+sheet = "P1:D001"
+value = 6000
+a = "S1.a"
+b = "S2.b"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D002"
+value = 6000
+a = "S1.a"
+b = "S1.d"
+axis = "y"
+
+[[dim]]
+sheet = "P1:D003"
+value = 300
+a = "S1.a"
+b = "T1.a"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D004"
+value = 200
+a = "S1.a"
+b = "T1.a"
+axis = "y"
+
+[[dim]]
+sheet = "P1:D005"
+value = 300
+a = "T1.a"
+b = "T1.d"
+axis = "y"
+
+[[dim]]
+sheet = "P1:D006"
+value = 5400
+a = "T1.a"
+b = "T1.b"
+axis = "x"
+
+[[grade]]
+sheet = "P1:D007"
+pour = "S1"
+axis = "y"
+value = 1.0
+
+[[grade]]
+sheet = "P1:D007"
+pour = "S2"
+axis = "y"
+value = 1.0
+
+[[grade]]
+sheet = "P1:D008"
+pour = "S1"
+axis = "x"
+value = -0.5
+
+[[grade]]
+sheet = "P1:D008"
+pour = "S2"
+axis = "x"
+value = 0.5
+
+[[grade]]
+sheet = ["P1:D009", "P3:D003"]
+pour = "T1"
+axis = "x"
+value = 0.5
+
+[[elev]]
+sheet = "P1:D010"
+at = "S1.a"
+value = 100.015
+
+[[elev]]
+sheet = "P1:D011"
+at = "S1.b"
+pour = "S1"
+value = 100.000
+
+[[elev]]
+sheet = "P1:D012"
+at = "S2.c"
+value = 100.075
+
+[[elev]]
+sheet = ["P1:D013", "P3:D001"]
+at = "T1.a.floor"
+value = 99.823
+
+[[elev]]
+sheet = ["P1:D014", "P3:D002"]
+at = "T1.b.floor"
+value = 99.850
+
+# ---- section A-A, page 2
+[[elev]]
+sheet = "P2:D001"
+at = "S1.a"
+of = "bot"
+value = 99.600
+
+[[elev]]
+sheet = "P2:D002"
+at = [1500, 350]
+of = "floor"
+pour = "T1"
+value = 99.829
+
+[[elev]]
+sheet = "P2:D003"
+at = [1500, 0]
+value = 100.007
+
+[[ignore]]
+page = 1
+box = [860, 620, 1210, 785]
+reason = "title block"
+
+[[ignore]]
+page = 2
+box = [860, 620, 1210, 785]
+reason = "title block"
+
+[[ignore]]
+page = 3
+box = [860, 620, 1210, 785]
+reason = "title block"

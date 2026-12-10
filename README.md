@@ -34,6 +34,9 @@ You're done when nothing is red or amber.
   With a bottom elevation the test is 3D: pours that only touch in Z are stacked, and a 0 mm touch inside a
   `group` or `[[contact]]` is monolithic. A non-zero gap in a shared Z range is still an error.
 - **Embeds:** inside the concrete, not in a joint, minimum edge distance, no clashes.
+- **Falls and trenches:** a slab split into falls (`[[contact]] continuous = true`) must have its tops meet along
+  each shared edge with no step; a `[[recess]]` (trench, sump, pocket in the top) must sit inside its pour(s), with
+  its floor below the top everywhere and `min_cover` of concrete under it.
 - **Openings** (windows, doors, blind pockets, notches in a wall face): on their face, inside the wall, sill above
   the underside and head below the top (unless it's a notch), `min_edge` of concrete all round, no two openings
   in the same space, and no sleeve running through one. Jambs (`W1.a`, `W1.b`, back `W1.d`, `W1.c`) and
@@ -41,7 +44,8 @@ You're done when nothing is red or amber.
 - **Sections are measured, not just drawn.** Every edge of the drafted cut on a `section_cut` page must sit on a
   line drawn there (within 0.5 mm on paper by default, dashed lines allowed); sleeves crossing the cut must match a
   drawn circle. A section that is a different shape is red, even if every number on it is right. Name the
-  section's stroke width or colour and drawn lines missing from the draft are flagged too.
+  section's stroke width or colour and drawn lines missing from the draft are flagged too. Faces inside one
+  monolith (pours sharing a `group` or `[[contact]]`) aren't drawn on sections, so they aren't asked for.
 - **Site ties:** grid coordinates printed on the sheet against the site transform.
 - **Overlay:** the drafted linework is drawn on its own toggleable layer over the source PDF, registered to two grid
   intersections, with a scale check against the title block. Corners that don't land on drawn linework are flagged.
@@ -99,6 +103,14 @@ through the window at 1:20, each view registered on its own:
 ```
 python examples/make_wall.py
 python -m liftdraft check examples/synthetic/wall.toml
+```
+
+A slab in two falls meeting at a valley, draining to a trench that crosses both, with sections at 5x vertical
+exaggeration:
+
+```
+python examples/make_drained_slab.py
+python -m liftdraft check examples/synthetic/drained_slab.toml
 python -m liftdraft check examples/synthetic/curved_slab.toml
 ```
 
@@ -148,6 +160,13 @@ name = "..."
                    batter = { hv = 0.125, direction = "in" } when both bot and toc exist (1H:8V is 0.125)
                    layer = "FTG", color = 30 (ACI 1..255, no RGB), code = "FTG", group = "fdn"
 [[contact]]        pours = ["F1", "TB1", ...]      these may meet at 0 mm. A non-zero gap under near_gap_mm is still an error.
+                   continuous = true: side-by-side pours whose tops must meet with no step (a slab split into falls)
+[[recess]]         name, pour = "S1" or ["S1", "S2"] (a trench may cross a joint), outline = [{ n, x, y }, ...],
+                   floor = <m> or { at = corner | [x, y], z, grade_x, grade_y } (% , + rising), min_cover (mm under
+                   the floor), layer = "LD-RECESS", color = 5, code = "RCS", query
+                   -> points T1.a ..., floor elevations T1.a.floor; [[elev]] of = "floor", pour = "T1", at = any point;
+                   [[grade]] pour = "T1" for the floor's fall; DXF: edge at TOC (bent at pour joints), floor, corners;
+                   stake: TOP and INV at each corner
 [[joint]]          between = ["P1", "P2"], width, sheet
 [[apron]]          name, group = "fdn" | pours = [...], offset_mm, min_thickness_mm, layer = "LD-INFILL",
                    color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min

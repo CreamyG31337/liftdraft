@@ -317,6 +317,7 @@ class SectionCut:
     p1: Pt
     segments: list[tuple[float, float, float, float, str]] = field(default_factory=list)
     circles: list[tuple[float, float, float, str]] = field(default_factory=list)
+    owners: list[str] = field(default_factory=list)  # the pour (or solid) each segment belongs to
 
     @property
     def length_mm(self) -> float:
@@ -346,23 +347,27 @@ def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] |
     items = _as_items(pours_or_solids)
     sleeves = list(embeds or [])
     segments: list[tuple[float, float, float, float, str]] = []
+    owners: list[str] = []
     for item in items:
         if isinstance(item, HorizontalEmbed):
             sleeves.append(item)
         elif isinstance(item, BatteredSolid):
-            segments.extend(_slice_batter(item, a, b, station))
+            segs = _slice_batter(item, a, b, station)
+            segments.extend(segs)
+            owners.extend([item.name] * len(segs))
         elif isinstance(item, Pour) or (hasattr(item, "polygon") and hasattr(item, "name")):
             segs = _slice_pour(item, a, b, station)
             if openings:
                 segs = _subtract_openings(segs, openings, item.name, a, b, station)
             segments.extend(segs)
+            owners.extend([item.name] * len(segs))
     circles = []
     for em in sleeves:
         hit = intersect_lines(line(em.start, em.end), cut, infinite=False)
         if hit is None:
             continue
         circles.append((station(hit.x, hit.y), em.z_at(hit.x, hit.y), em.dia_mm / 2.0, em.name))
-    return SectionCut(a, b, segments, circles)
+    return SectionCut(a, b, segments, circles, owners)
 
 
 def _as_items(src):
@@ -467,16 +472,22 @@ def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station
     from shapely.geometry import box as _box
     from shapely.ops import unary_union
 
-    mine = [o for o in openings if o.pour == pour_name]
+    mine = [o for o in openings if pour_name in (getattr(o, "pours", None) or [o.pour])]
     if not mine or not segments:
         return segments
     cut = LineString([(a.x, a.y), (b.x, b.y)])
     holes = []
     for o in mine:
+        if getattr(o, "floor", None) is not None:  # a recess: from its floor up through the top
+            for s0, s1, pa, pb in _chords(o.polygon, cut, station):
+                z0, z1 = o.floor.z(*pa) * 1000.0, o.floor.z(*pb) * 1000.0
+                top = max(z0, z1) + 1.0e5
+                holes.append((f"{o.name}-RECESS", Polygon([(s0, z0), (s1, z1), (s1, top), (s0, top)])))
+            continue
         for s0, s1, _a, _b in _chords(o.footprint, cut, station):
             lo = getattr(o, "sill_cut", None) or o.sill
             hi = getattr(o, "head_cut", None) or o.head
-            holes.append((o.name, _box(s0, lo * 1000.0, s1, hi * 1000.0)))
+            holes.append((f"{o.name}-OPENING", _box(s0, lo * 1000.0, s1, hi * 1000.0)))
     if not holes:
         return segments
     # rebuild the slice polygons from the labelled segments: each closed loop of 4+ segments
@@ -517,9 +528,9 @@ def _label_for(p, q, loop, holes, pour_name: str) -> str:
     for s0, z0, s1, z1, lab in loop:
         if LineString([(s0, z0 * 1000.0), (s1, z1 * 1000.0)]).distance(m) < 1e-3:
             return lab
-    for name, h in holes:
+    for label, h in holes:
         if h.exterior.distance(m) < 1e-3:
-            return f"{name}-OPENING"
+            return label
     return f"{pour_name}-EDGE"
 
 

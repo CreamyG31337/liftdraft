@@ -97,6 +97,16 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
                 rows.append((n, N, E, o.sill, f"{o.name}.{k} {o.code}-SILL"))
                 rows.append((n + 1, N, E, o.head, f"{o.name}.{k} {o.code}-HEAD"))
                 n += 2
+    from .spec import recess_top
+    for r in lift.recesses:
+        for vn, x, y in r.vertices:
+            N, E = lift.site.to_site(x, y)
+            zt = recess_top(lift, r, x, y)
+            if zt is not None:
+                rows.append((n, N, E, zt, f"{r.name}.{vn} {r.code}-TOP"))
+                n += 1
+            rows.append((n, N, E, r.floor.z(x, y), f"{r.name}.{vn} {r.code}-INV"))
+            n += 1
     for a in lift.aprons:
         if not a.stake:
             continue
@@ -228,6 +238,8 @@ def write_dxf(lift: Lift, path: Path) -> Path:
         _aci_layer(doc, a.layer, 4 if a.color is None else a.color)
     for o in lift.openings:
         _aci_layer(doc, o.layer, o.color)
+    for r in lift.recesses:
+        _aci_layer(doc, r.layer, r.color)
 
     def EN(x, y):
         N, E = lift.site.to_site(x, y)
@@ -323,6 +335,19 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             for z in (o.sill, o.head):
                 trimble_name(msp.add_line((*EN(x1, y1), z), (*EN(x2, y2), z), dxfattribs=attrs),
                              f"{o.name} OPENING {k1.upper()}{k2.upper()}")
+    from .spec import recess_ring, recess_top
+    for r in lift.recesses:  # the trench: its edge at TOC (bent at pour joints), its floor, the corners between
+        attrs = {"layer": r.layer, **bylayer}
+        floor = [(*EN(x, y), r.floor.z(x, y)) for _, x, y in r.vertices]
+        trimble_name(msp.add_polyline3d(floor, close=True, dxfattribs=attrs), f"{r.name} {r.code} INV")
+        ring = recess_ring(lift, r)
+        tops = [recess_top(lift, r, x, y) for x, y in ring]
+        if all(z is not None for z in tops):
+            top = [(*EN(x, y), z) for (x, y), z in zip(ring, tops)]
+            trimble_name(msp.add_polyline3d(top, close=True, dxfattribs=attrs), f"{r.name} {r.code} TOP")
+            for (vn, x, y), b in zip(r.vertices, floor):
+                a = (*EN(x, y), recess_top(lift, r, x, y))
+                trimble_name(msp.add_line(a, b, dxfattribs=attrs), f"{r.name}.{vn} {r.code} VERT")
     _write_grids(msp, lift, EN, zmin)
     doc.saveas(path)
     return path
@@ -560,7 +585,10 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         for o in lift.openings:  # footprint in plan, dashed like the battered top
             pts = [pymupdf.Point(*reg.to_pdf(*o.corners[k])) for k in "abcd"]
             shape.draw_polyline(pts + [pts[0]])
-        if tops or lift.openings:
+        for r in lift.recesses:
+            pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in r.vertices]
+            shape.draw_polyline(pts + [pts[0]])
+        if tops or lift.openings or lift.recesses:
             shape.finish(color=OVERLAY, width=0.4, dashes="[2 1.5] 0", oc=ocg)
         shape.commit()
     if ocg is not None:
@@ -597,7 +625,8 @@ def _overlay_sections(doc, index, lift: Lift, ocg) -> None:
         shape.finish(color=OVERLAY, width=0.7, oc=ocg)
         shape.commit()
         if exag is not None and abs(exag - 1.0) > 0.02:
-            pg.insert_text((24, 36), f"vertical exaggeration {exag:.2f}", fontsize=7,
+            pg.insert_text((24, pg.rect.height - 14), f"{sp.id or 'section'}: vertical exaggeration {exag:.2f}",
+                           fontsize=7,
                            fontname="helv", color=OVERLAY)
 
 

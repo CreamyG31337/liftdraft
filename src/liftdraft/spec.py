@@ -168,6 +168,84 @@ class Opening:
 
 
 @dataclass
+class Recess:
+    """A trench, sump or pocket cut down into the top of a pour, with its own (sloping) floor."""
+
+    name: str
+    pours: list[str]  # the pour(s) it is cut into; a trench may cross a joint between falls
+    vertices: list[tuple[str, float, float]]
+    floor_spec: object
+    floor: Plane | None = None
+    min_cover: float = 0.0  # mm of concrete under the floor
+    layer: str = "LD-RECESS"
+    color: int = 5
+    code: str = "RCS"
+    query: str = ""
+
+    @property
+    def polygon(self) -> Polygon:
+        return Polygon([(x, y) for _, x, y in self.vertices])
+
+    @property
+    def corners(self) -> dict[str, tuple[float, float]]:
+        return {n: (x, y) for n, x, y in self.vertices}
+
+    @property
+    def pour(self) -> str:
+        return self.pours[0]
+
+
+def recess_pieces(lift: "Lift", r: Recess) -> list[tuple[Pour, Polygon]]:
+    """The part of the recess inside each of its pours."""
+    out = []
+    for pn in r.pours:
+        p = lift.pour(pn)
+        piece = r.polygon.intersection(p.polygon)
+        for g in getattr(piece, "geoms", [piece]):
+            if g.geom_type == "Polygon" and g.area > 1.0:
+                out.append((p, g))
+    return out
+
+
+def recess_ring(lift: "Lift", r: Recess) -> list[tuple[float, float]]:
+    """The outline, with a point added wherever an edge crosses into another of its pours.
+
+    Each pour's top is its own plane, so the top edge of a trench that crosses a valley bends
+    at the joint; without the extra point a 3D polyline would cut straight across.
+    """
+    from shapely.geometry import LineString
+    pts = [(x, y) for _, x, y in r.vertices]
+    out = []
+    for i, a in enumerate(pts):
+        b = pts[(i + 1) % len(pts)]
+        out.append(a)
+        if len(r.pours) < 2:
+            continue
+        edge = LineString([a, b])
+        hits = []
+        for pn in r.pours:
+            inter = edge.intersection(lift.pour(pn).polygon.boundary)
+            for g in getattr(inter, "geoms", [inter]):
+                if g.geom_type == "Point":
+                    d = edge.project(g)
+                    if 0.5 < d < edge.length - 0.5:
+                        hits.append((d, (g.x, g.y)))
+        for _d, q in sorted(set(hits)):
+            out.append(q)
+    return out
+
+
+def recess_top(lift: "Lift", r: Recess, x: float, y: float) -> float | None:
+    """TOC at a plan point of the recess, from whichever of its pours is there."""
+    pt = Point(x, y)
+    for pn in r.pours:
+        p = lift.pour(pn)
+        if p.toc is not None and p.polygon.buffer(0.5).contains(pt):
+            return p.toc.z(x, y)
+    return None
+
+
+@dataclass
 class Joint:
     a: str
     b: str
@@ -383,6 +461,9 @@ class Lift:
     radii: list[RadiusCheck] = field(default_factory=list)
     batters: list[BatterCheck] = field(default_factory=list)
     openings: list[Opening] = field(default_factory=list)
+    recesses: list[Recess] = field(default_factory=list)
+    continuous: list[set[str]] = field(default_factory=list)  # [[contact]] continuous = true: tops must meet
+    tol_elev: float = 0.001
 
     def pour(self, name: str) -> Pour:
         for p in self.pours:
@@ -400,6 +481,12 @@ class Lift:
         for o in self.openings:
             if o.name == name:
                 return o
+        return None
+
+    def recess(self, name: str) -> Recess | None:
+        for r in self.recesses:
+            if r.name == name:
+                return r
         return None
 
 
@@ -747,6 +834,7 @@ def load(path: str | Path) -> Lift:
             embeds.append(Embed(name, x=x, y=y, **kw))
 
     openings = [_parse_opening(ctx, pours, o, i) for i, o in enumerate(raw.get("opening", []))]
+    recesses = [_parse_recess(ctx, pours, r, i) for i, r in enumerate(raw.get("recess", []))]
 
     sheet_kind, sheet_entries = _sheet_entries(raw)
     sheet_units = _sheet_units_of(sheet_kind, sheet_entries)
@@ -802,6 +890,8 @@ def load(path: str | Path) -> Lift:
         tie_tol_mm=tol_tie,
         contacts=[],
         openings=openings,
+        recesses=recesses,
+        tol_elev=tol_elev,
         levels={str(k): float(v) for k, v in raw.get("levels", {}).items()},
     )
     for name in lift.levels:
@@ -816,7 +906,9 @@ def load(path: str | Path) -> Lift:
         if missing:
             raise SpecError(f"contact #{i + 1}: unknown pours {', '.join(missing)}")
         lift.contacts.append(set(names))
-    names = [p.name for p in pours] + [e.name for e in embeds] + [o.name for o in openings]
+        if c.get("continuous"):
+            lift.continuous.append(set(names))
+    names = [p.name for p in pours] + [e.name for e in embeds] + [o.name for o in openings] + [r.name for r in recesses]
     dup = {n for n in names if names.count(n) > 1}
     if dup:
         raise SpecError(f"duplicate names: {', '.join(sorted(dup))}")
@@ -879,6 +971,15 @@ def load(path: str | Path) -> Lift:
                     else:
                         x = y = None
                     return Ref(t, x, y, pour=pn, surface=parts[-1], vertex=vn)
+            if "." in t and lift.recess(t.split(".", 1)[0]):
+                rn, part = t.split(".", 1)
+                rc = lift.recess(rn)
+                floor = part.endswith(".floor")
+                vn = part[:-len(".floor")] if floor else part
+                if vn not in rc.corners:
+                    raise SpecError(f"{where}: recess {rn} has corners {', '.join(rc.corners)}, not {vn!r}")
+                x, y = rc.corners[vn]
+                return Ref(t, x, y, pour=rn, surface="recess", vertex=vn) if floor else Ref(t, x, y)
             if "." in t and lift.opening(t.split(".", 1)[0]):
                 on, part = t.split(".", 1)
                 o = lift.opening(on)
@@ -937,7 +1038,7 @@ def load(path: str | Path) -> Lift:
         if of in lift.levels:
             at = ref(e["at"], where) if "at" in e else None
             em_name = None
-        elif of in ("toc", "bot", "top", "invert", "invert_end"):
+        elif of in ("toc", "bot", "top", "invert", "invert_end", "floor"):
             if "at" not in e:
                 raise SpecError(f"{where}: at is required")
             at = ref(e["at"], where)
@@ -945,7 +1046,8 @@ def load(path: str | Path) -> Lift:
             em_name = em.name if em else None
         else:
             known = ", ".join(sorted(lift.levels)) or "none"
-            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, invert_end, or a [levels] name ({known})")
+            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, invert_end, floor, "
+                            f"or a [levels] name ({known})")
         lift.elevs.append(
             ElevCheck(
                 float(e["value"]), at, e.get("pour"), of, qualify_ids(e, pages, where),
@@ -1049,6 +1151,7 @@ def load(path: str | Path) -> Lift:
     _build_planes(lift)
     _apply_batters(lift)
     _build_openings(lift)
+    _build_recesses(lift)
     _build_aprons(lift)
     _validate_layers(lift)
     return lift
@@ -1096,6 +1199,58 @@ def _pattern(ctx, pours: list[Pour], pat: dict, x: float, y: float, name: str) -
             u, v = jx * dx, jy * dy
             out.append((x + u * c - v * s, y + u * s + v * c))
     return out
+
+
+_RECESS_KEYS = {"name", "pour", "outline", "floor", "min_cover", "layer", "color", "code", "query", "note"}
+
+
+def _parse_recess(ctx, pours: list[Pour], raw: dict, i: int) -> Recess:
+    name = str(raw.get("name") or f"RCS{i + 1}")
+    where = f"recess {name}"
+    extra = set(raw) - _RECESS_KEYS
+    if extra:
+        raise SpecError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
+    for k in ("pour", "outline", "floor"):
+        if k not in raw:
+            raise SpecError(f"{where}: needs {k}")
+    host_names = [str(n) for n in (raw["pour"] if isinstance(raw["pour"], list) else [raw["pour"]])]
+    for hn in host_names:
+        if not any(p.name == hn for p in pours):
+            raise SpecError(f"{where}: no pour named {hn!r}")
+    verts = []
+    for j, v in enumerate(raw["outline"]):
+        vn = (v.get("n") if isinstance(v, dict) else None) or f"v{j}"
+        x, y = _embed_xy(ctx, pours, v if not isinstance(v, dict) or "x" in v else v.get("at"), f"{where} vertex {vn}")
+        verts.append((str(vn), x, y))
+    if len(verts) < 3:
+        raise SpecError(f"{where}: outline needs at least 3 corners")
+    return Recess(name, host_names, verts, raw["floor"],
+                  min_cover=ctx.ev(raw.get("min_cover", 0), f"{where} min_cover"),
+                  layer=str(raw.get("layer") or "LD-RECESS"),
+                  color=_aci(raw["color"], f"{where} color") if "color" in raw else 5,
+                  code=str(raw.get("code") or "RCS"), query=str(raw.get("query") or ""))
+
+
+def _build_recesses(lift: Lift) -> None:
+    """Floor plane: a number (level), or { at = corner | [x, y], z, grade_x, grade_y } (% , + rising)."""
+    for r in lift.recesses:
+        spec = r.floor_spec
+        if isinstance(spec, (int, float)):
+            r.floor = Plane(float(spec))
+            continue
+        if not isinstance(spec, dict) or "z" not in spec:
+            raise SpecError(f"recess {r.name}: floor must be an elevation or {{ at, z, grade_x, grade_y }}")
+        at = spec.get("at")
+        if at is None:
+            x0, y0 = r.vertices[0][1], r.vertices[0][2]
+        elif isinstance(at, str) and at in r.corners:
+            x0, y0 = r.corners[at]
+        else:
+            c = _Ctx()
+            c.gx, c.gy, c.vars = lift.grids_x, lift.grids_y, lift.vars
+            x0, y0 = _embed_xy(c, lift.pours, at, f"recess {r.name} floor.at")
+        r.floor = Plane(float(spec["z"]), x0, y0, float(spec.get("grade_x", 0)) / 100 / 1000,
+                        float(spec.get("grade_y", 0)) / 100 / 1000)
 
 
 _OPENING_KEYS = {"name", "pour", "face", "from", "width", "depth", "sill", "head", "height", "min_edge", "layer",
@@ -1414,6 +1569,8 @@ def surface_z(lift: Lift, r: Ref) -> float:
     if r.surface == "opening":
         o = lift.opening(r.pour)
         return o.sill if r.vertex == "sill" else o.head
+    if r.surface == "recess":
+        return lift.recess(r.pour).floor.z(r.x, r.y)
     if not r.surface or not r.pour:
         raise SpecError(f"{r.label} is not an elevation (use F1.bot, F1.toc, F1.sw.bot, or level:FF)")
     p = lift.pour(r.pour)

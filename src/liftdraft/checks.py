@@ -110,6 +110,16 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
                               e.value, z, "m", e.sheet, e.query))
             continue
         label = e.at.label if e.at is not None else e.of
+        if e.of == "floor":  # a recess floor at any plan point: pour = the recess name
+            rc = lift.recess(e.pour) if e.pour else None
+            if rc is None or e.at is None or e.at.x is None:
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet,
+                                  "of = \"floor\" needs pour = <recess name> and a plan point"))
+                continue
+            z = rc.floor.z(e.at.x, e.at.y)
+            out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), f"floor of {rc.name} at {label}",
+                              e.value, z, "m", e.sheet, e.query))
+            continue
         if e.of in ("invert", "invert_end"):
             em = lift.embed(e.embed) if e.embed else None
             if em is None or em.x2 is None or em.cl_z is None:
@@ -138,7 +148,7 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
             if err:
                 out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, err))
                 continue
-            what = (label if e.at is not None and e.at.surface == "opening" else
+            what = (label if e.at is not None and e.at.surface in ("opening", "recess") else
                     f"U/S at {label}" if e.of == "bot" else f"TOC at {label}")
         else:
             out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, f"unknown elevation {e.of!r}"))
@@ -172,8 +182,12 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
 
     # ---- grades
     for g in lift.grades:
-        p = lift.pour(g.pour)
-        m = p.toc.grade_pct(g.axis) if p.toc else None
+        rc = lift.recess(g.pour)
+        if rc is not None:  # a trench floor's fall
+            m = rc.floor.grade_pct(g.axis) if rc.floor else None
+        else:
+            p = lift.pour(g.pour)
+            m = p.toc.grade_pct(g.axis) if p.toc else None
         out.append(Result("grade", _status(m is not None and abs(m - g.value) <= g.tol, g.query),
                           f"grade of {g.pour} along +{g.axis}", g.value, m, "%", g.sheet,
                           g.query or g.note or ("" if g.sheet else "assumption, not on the sheet")))
@@ -336,6 +350,8 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
             out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", 0.0, gap, "mm"))
     _check_vertical_vs_horizontal(lift, horiz, out)
     _check_openings(lift, out)
+    _check_recesses(lift, out)
+    _check_continuous(lift, out)
 
     # ---- citations: the number the spec typed is the number printed at that id
     if sheet_values is not None:
@@ -406,7 +422,7 @@ def _facing_gaps(A, B, reach: float) -> list[float]:
 
 def _surface_at(lift: Lift, e) -> tuple[float | None, str]:
     """(z, error). `of` is toc or bot. A plan point uses that pour's plane; F1.bot uses the ref."""
-    if e.at is not None and e.at.surface and (e.at.x is None or e.at.y is None):
+    if e.at is not None and e.at.surface and (e.at.x is None or e.at.y is None or e.at.surface == "recess"):
         try:
             return surface_z(lift, e.at), ""
         except SpecError as err:
@@ -534,6 +550,70 @@ def _check_vertical_vs_horizontal(lift: Lift, horiz: list, out: list[Result]) ->
             else:
                 out.append(Result("embed", "ERROR", f"{v.name} clashes with {s.name}", 0.0, gap, "mm", [],
                                   "a vertical embed crosses the horizontal sleeve in plan"))
+
+
+def _check_continuous(lift: Lift, out: list[Result]) -> None:
+    """[[contact]] continuous = true: side-by-side pours whose tops must meet with no step (falls to a drain)."""
+    for names in lift.continuous:
+        for pn, qn in itertools.combinations(sorted(names), 2):
+            p, q = lift.pour(pn), lift.pour(qn)
+            if p.toc is None or q.toc is None:
+                continue
+            A, B = p.polygon, q.polygon
+            if A.distance(B) > 0.5 or A.intersection(B).area > 1.0:
+                continue  # not side by side
+            shared = A.boundary.intersection(B.buffer(0.5))
+            pts = []
+            for g in getattr(shared, "geoms", [shared]):
+                if g.is_empty or g.length < 1.0:
+                    continue
+                pts += [g.interpolate(t, normalized=True) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
+            if not pts:
+                continue
+            step = max(abs(p.toc.z(pt.x, pt.y) - q.toc.z(pt.x, pt.y)) for pt in pts) * 1000.0
+            ok = step <= lift.tol_elev * 1000.0 + 1e-6
+            out.append(Result("plane", "OK" if ok else "ERROR", f"tops of {pn} and {qn} meet", 0.0, step, "mm", [],
+                              "" if ok else "the two tops step where they meet: a wrong elevation or grade on one fall"))
+
+
+def _check_recesses(lift: Lift, out: list[Result]) -> None:
+    """A trench or sump: inside its pour, floor below the top, enough concrete under it, no overlaps."""
+    from shapely.ops import unary_union
+
+    from .spec import recess_pieces
+    for r in lift.recesses:
+        bad = "QUERY" if r.query else "ERROR"
+        poly = r.polygon
+        tag = f"recess {r.name}"
+        if not poly.is_valid:
+            out.append(Result("recess", "ERROR", f"{tag} outline crosses itself"))
+            continue
+        hosts = unary_union([lift.pour(n).polygon for n in r.pours]).buffer(0.5)
+        if not hosts.covers(poly):
+            out.append(Result("recess", bad, f"{tag} leaves pour {'/'.join(r.pours)} in plan", note=r.query))
+            continue
+        # planes are linear, so each piece's corners are the extremes
+        depths, covers = [], []
+        for p, piece in recess_pieces(lift, r):
+            for x, y in list(piece.exterior.coords)[:-1]:
+                if p.toc is not None:
+                    depths.append((p.toc.z(x, y) - r.floor.z(x, y)) * 1000.0)
+                if p.bot is not None:
+                    covers.append((r.floor.z(x, y) - p.bot.z(x, y)) * 1000.0)
+        if depths and min(depths) < 0.5:
+            out.append(Result("recess", bad, f"{tag} floor is not below the top", 0.0, min(depths), "mm", [],
+                              r.query or "the floor is at or above TOC somewhere: wrong floor elevation or fall"))
+        if covers and (min(covers) < r.min_cover - 0.5 or min(covers) < -0.5):
+            out.append(Result("recess", bad, f"{tag} concrete under the floor", r.min_cover, min(covers), "mm", [],
+                              r.query or "the floor gets too close to (or through) the underside"))
+    for r, s in itertools.combinations(lift.recesses, 2):
+        if r.polygon.intersection(s.polygon).area > 1.0:
+            out.append(Result("recess", "ERROR", f"recess {r.name} overlaps recess {s.name}"))
+    for r in lift.recesses:
+        for e in lift.embeds:
+            if e.x2 is None and e.kind != "plate" and r.polygon.contains(Point(e.x, e.y)):
+                out.append(Result("recess", "WARN", f"{e.name} is in recess {r.name}",
+                                  note="an embed inside the trench: confirm it is set to the trench floor"))
 
 
 def _check_openings(lift: Lift, out: list[Result]) -> None:

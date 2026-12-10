@@ -65,6 +65,9 @@ def resolve_xy(geometry, target) -> tuple[float, float]:
         o = geometry.opening(pour_name) if hasattr(geometry, "opening") else None
         if o is not None and vert in o.corners:
             return o.corners[vert]
+        rc = geometry.recess(pour_name) if hasattr(geometry, "recess") else None
+        if rc is not None and vert in rc.corners:
+            return rc.corners[vert]
     em = geometry.embed(name)
     if em is not None:
         return em.x, em.y
@@ -214,6 +217,13 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
         shape.finish(color=color, width=0.6)
         if labels:
             _label(pg, reg, em.x, em.y, em.name)
+    for r in getattr(geometry, "recesses", []):  # trench / sump outline, dashed
+        pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in r.vertices]
+        shape.draw_polyline(pts + pts[:1])
+        shape.finish(color=(0.1, 0.35, 0.8), width=0.6, dashes="[2 1.5] 0")
+        if labels:
+            for vn, x, y in r.vertices:
+                _label(pg, reg, x, y, f"{r.name}.{vn}")
     for o in getattr(geometry, "openings", []):  # footprint, dashed; corners a b on the face, d c behind
         pts = [pymupdf.Point(*reg.to_pdf(*o.corners[k])) for k in "abcda"]
         shape.draw_polyline(pts)
