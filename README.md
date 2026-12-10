@@ -36,7 +36,9 @@ You're done when nothing is red or amber.
 - **Embeds:** inside the concrete, not in a joint, minimum edge distance, no clashes.
 - **Falls and trenches:** a slab split into falls (`[[contact]] continuous = true`) must have its tops meet along
   each shared edge with no step; a `[[recess]]` (trench, sump, pocket in the top) must sit inside its pour(s), with
-  its floor below the top everywhere and `min_cover` of concrete under it.
+  its floor below the top everywhere and `min_cover` of concrete under it. A grate `rebate` must stay in the slab
+  and above the channel floor; its L `edge_angle`s are generated (top flush with the slab, following the falls
+  and bending at the valley) instead of drafted by hand.
 - **Openings** (windows, doors, blind pockets, notches in a wall face): on their face, inside the wall, sill above
   the underside and head below the top (unless it's a notch), `min_edge` of concrete all round, no two openings
   in the same space, and no sleeve running through one. Jambs (`W1.a`, `W1.b`, back `W1.d`, `W1.c`) and
@@ -195,6 +197,14 @@ any [[pour]] / [[embed]] / [[opening]] / [[recess]]:  tolerance = "NAME" or { h 
                    -> points T1.a ..., floor elevations T1.a.floor; [[elev]] of = "floor", pour = "T1", at = any point;
                    [[grade]] pour = "T1" for the floor's fall; DXF: edge at TOC (bent at pour joints), floor, corners;
                    stake: TOP and INV at each corner
+                   rebate = { width, depth, edges = ["a-b", "c-d"] } (default every side): the grate ledge, depth
+                   below the slab top (it follows the falls), mitred where two rebated sides meet
+                   edge_angle = true | { tolerance, stake_every, code = "ANGLE" }: an L angle in each rebated side,
+                   top flush with the slab. Points T1.A1.s / .e (back of the angle, top) and .ns / .ne (nose);
+                   DXF lines TOP / HEEL / NOSE on LD-EDGE-ANGLE, bent at pour joints; stake ANGLE-TOP along the back
+                   (every stake_every) and ANGLE-SEAT at the nose ends; tolerance along / across each angle's own edge
+                   cite them: [[given]] recess = "T1", attr = "rebate_width" | "rebate_depth";
+                   [[elev]] of = "seat", pour = "T1", at = point
 [[joint]]          between = ["P1", "P2"], width, sheet
 [[apron]]          name, group = "fdn" | pours = [...], offset_mm, min_thickness_mm, layer = "LD-INFILL",
                    color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min

@@ -110,6 +110,18 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
                               e.value, z, "m", e.sheet, e.query))
             continue
         label = e.at.label if e.at is not None else e.of
+        if e.of == "seat":  # a trench's grate seat at a plan point: pour = the recess name
+            rc = lift.recess(e.pour) if e.pour else None
+            if rc is None or not rc.rebate_edges or e.at is None or e.at.x is None:
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet,
+                                  "of = \"seat\" needs pour = <recess with a rebate> and a plan point"))
+                continue
+            from .spec import slab_top
+            top = slab_top(lift, rc, e.at.x, e.at.y)
+            z = None if top is None else top - rc.rebate_depth / 1000.0
+            out.append(Result("elev", _status(z is not None and abs(z - e.value) <= e.tol, e.query),
+                              f"grate seat of {rc.name} at {label}", e.value, z, "m", e.sheet, e.query))
+            continue
         if e.of == "floor":  # a recess floor at any plan point: pour = the recess name
             rc = lift.recess(e.pour) if e.pour else None
             if rc is None or e.at is None or e.at.x is None:
@@ -196,6 +208,14 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
     for g in lift.givens:
         gscale = 1000.0 if g.unit == "m" else 1.0
         members = [e for e in lift.embeds if e.name == g.embed or e.group == g.embed]
+        rc = lift.recess(g.embed)
+        if not members and rc is not None and g.attr in ("rebate_width", "rebate_depth"):
+            m = rc.rebate_width if g.attr == "rebate_width" else rc.rebate_depth
+            m = m if rc.rebate_edges else None
+            out.append(Result("given", _status(m is not None and abs(m - g.value) <= 0.5, g.query),
+                              f"{g.attr.replace('_', ' ')} of {g.embed}", g.value / gscale,
+                              None if m is None else m / gscale, g.unit, g.sheet, g.query))
+            continue
         if not members:
             out.append(Result("given", "ERROR", f"no embed {g.embed}", g.value / gscale, None, g.unit, g.sheet))
             continue
@@ -589,9 +609,22 @@ def _check_recesses(lift: Lift, out: list[Result]) -> None:
             out.append(Result("recess", "ERROR", f"{tag} outline crosses itself"))
             continue
         hosts = unary_union([lift.pour(n).polygon for n in r.pours]).buffer(0.5)
-        if not hosts.covers(poly):
-            out.append(Result("recess", bad, f"{tag} leaves pour {'/'.join(r.pours)} in plan", note=r.query))
+        if not hosts.covers(r.footprint):
+            what = "its rebate leaves" if hosts.covers(poly) else "leaves"
+            out.append(Result("recess", bad, f"{tag} {what} pour {'/'.join(r.pours)} in plan", note=r.query))
             continue
+        if r.rebate_edges:
+            from .spec import bent_line, slab_top
+            c = r.corners
+            lows = []
+            for a_, b_ in r.rebate_edges:
+                for x, y in bent_line(lift, r, c[a_], c[b_]):
+                    top = slab_top(lift, r, x, y)
+                    if top is not None:
+                        lows.append(((top - r.rebate_depth / 1000.0) - r.floor.z(x, y)) * 1000.0)
+            if lows and min(lows) < 0.5:
+                out.append(Result("recess", bad, f"{tag} channel floor is not below the grate seat", 0.0, min(lows),
+                                  "mm", [], r.query or "the rebate is as deep as the channel somewhere"))
         # planes are linear, so each piece's corners are the extremes
         depths, covers = [], []
         for p, piece in recess_pieces(lift, r):

@@ -64,6 +64,13 @@ outline = [{ n = "a", x = 300, y = 200 }, { n = "b", x = 5700, y = 200 }, { n = 
 floor = { at = "b", z = 99.850, grade_x = 0.5 }
 min_cover = 150
 code = "TRENCH"
+rebate = { width = 50, depth = 40, edges = ["a-b", "c-d"] }   # the grate ledge along both long sides
+edge_angle = { tolerance = "ANGLE", stake_every = 1000 }       # an L angle in each: top flush with the slab
+
+[tolerance.class.ANGLE]        # made-up: the grate must sit flush and true
+across = 2
+along = 10
+v = 2
 
 # ---- plan, page 1
 [[dim]]
@@ -164,6 +171,19 @@ sheet = ["P1:D014", "P3:D002"]
 at = "T1.b.floor"
 value = 99.850
 
+[[dim]]
+sheet = "P1:D015"
+value = 50
+a = "T1.A1.ns"
+b = "T1.A1.s"
+axis = "y"
+
+[[given]]
+sheet = "P1:D016"
+recess = "T1"
+attr = "rebate_depth"
+value = 40
+
 # ---- section A-A, page 2
 [[elev]]
 sheet = "P2:D001"
@@ -182,6 +202,13 @@ value = 99.829
 sheet = "P2:D003"
 at = [1500, 0]
 value = 100.007
+
+[[elev]]
+sheet = "P2:D004"
+at = [1500, 200]
+of = "seat"
+pour = "T1"
+value = 99.969
 
 [[ignore]]
 page = 1

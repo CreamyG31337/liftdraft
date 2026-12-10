@@ -217,10 +217,15 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
         shape.finish(color=color, width=0.6)
         if labels:
             _label(pg, reg, em.x, em.y, em.name)
-    for r in getattr(geometry, "recesses", []):  # trench / sump outline, dashed
+    for r in getattr(geometry, "recesses", []):  # trench / sump outline, dashed; edge angles solid
         pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in r.vertices]
         shape.draw_polyline(pts + pts[:1])
         shape.finish(color=(0.1, 0.35, 0.8), width=0.6, dashes="[2 1.5] 0")
+        for ang in getattr(r, "angles", []):
+            shape.draw_line(pymupdf.Point(*reg.to_pdf(*ang.outer[0])), pymupdf.Point(*reg.to_pdf(*ang.outer[1])))
+            shape.finish(color=(0.85, 0.1, 0.1), width=0.7)
+            if labels:
+                _label(pg, reg, *ang.outer[0], f"{ang.name}.s")
         if labels:
             for vn, x, y in r.vertices:
                 _label(pg, reg, x, y, f"{r.name}.{vn}")
