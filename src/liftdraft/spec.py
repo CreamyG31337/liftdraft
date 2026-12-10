@@ -103,10 +103,29 @@ class Embed:
     min_edge: float = 0.0
     pour: str | None = None
     group: str = ""
-    x2: float | None = None  # far end of a horizontal sleeve
+    x2: float | None = None  # far end of a horizontal sleeve, pipe or rail
     y2: float | None = None
-    cl_z: float | None = None
+    cl_z: float | None = None  # centreline (a rail: top of rail) at the start
     invert: float | None = None
+    cl_z2: float | None = None  # at the far end; None = level
+    size: tuple[float, float] | None = None  # plate: width along its x, length along its y (mm)
+    rotate: float = 0.0  # plate / pattern: degrees counter-clockwise from local +x
+    stake_every: float | None = None  # linear embed: stake points every this many mm along it
+
+    @property
+    def z_end(self) -> float | None:
+        return self.cl_z2 if self.cl_z2 is not None else self.cl_z
+
+    @property
+    def length(self) -> float:
+        return math.hypot(self.x2 - self.x, self.y2 - self.y) if self.x2 is not None else 0.0
+
+    def plate_corners(self) -> list[tuple[float, float]]:
+        """Plate outline, counter-clockwise, centred on (x, y)."""
+        w, l = self.size or (0.0, 0.0)
+        c, s = math.cos(math.radians(self.rotate)), math.sin(math.radians(self.rotate))
+        return [(self.x + u * c - v * s, self.y + u * s + v * c)
+                for u, v in ((-w / 2, -l / 2), (w / 2, -l / 2), (w / 2, l / 2), (-w / 2, l / 2))]
 
 
 @dataclass
@@ -666,37 +685,64 @@ def load(path: str | Path) -> Lift:
     embeds: list[Embed] = []
     for i, e in enumerate(raw.get("embed", [])):
         name = e.get("name") or f"E{i + 1}"
-        x, y = _xy(ctx, e["at"], f"embed {name}")
+        x, y = _embed_xy(ctx, pours, e["at"], f"embed {name}")
+        kind = e.get("kind", "point")
         kw = dict(
-            kind=e.get("kind", "point"),
+            kind=kind,
             dia=ctx.ev(e.get("dia", 0), f"embed {name} dia"),
             top=float(e["top"]) if "top" in e else None,
             proj=ctx.ev(e["proj"], f"embed {name} proj") if "proj" in e else None,
             min_edge=ctx.ev(e.get("min_edge", 0), f"embed {name} min_edge"),
             pour=e.get("pour"),
+            rotate=ctx.ev(e.get("rotate", 0), f"embed {name} rotate"),
         )
+        if kind == "plate":
+            sz = e.get("size")
+            if not isinstance(sz, (list, tuple)) or len(sz) != 2:
+                raise SpecError(f"embed {name}: a plate needs size = [width, length] in mm")
+            kw["size"] = (ctx.ev(sz[0], f"embed {name} size"), ctx.ev(sz[1], f"embed {name} size"))
+        elif "size" in e:
+            raise SpecError(f"embed {name}: size is for kind = \"plate\"")
+        if kind == "rail" and "at_end" not in e:
+            raise SpecError(f"embed {name}: a rail needs at_end")
         if "at_end" in e:
-            x2, y2 = _xy(ctx, e["at_end"], f"embed {name} at_end")
+            x2, y2 = _embed_xy(ctx, pours, e["at_end"], f"embed {name} at_end")
             dia = kw["dia"]
-            if "cl_z" in e:
+            L = math.hypot(x2 - x, y2 - y)
+            if L < 1.0:
+                raise SpecError(f"embed {name}: at and at_end are the same point")
+            inv = None
+            if kind == "rail":
+                if "top" not in e:
+                    raise SpecError(f"embed {name}: a rail needs top (top of rail at `at`, metres)")
+                cl = float(e["top"])
+                kw["top"] = None
+                end_key = "top_end"
+            elif "cl_z" in e:
                 cl = ctx.ev(e["cl_z"], f"embed {name} cl_z")
-                inv = None
+                end_key = "cl_z_end"
             elif "invert" in e:
                 inv = ctx.ev(e["invert"], f"embed {name} invert")
                 cl = inv + dia / 2000.0
+                end_key = "invert_end"
             else:
                 raise SpecError(f"embed {name}: a horizontal sleeve needs invert or cl_z")
-            kw.update(x2=x2, y2=y2, cl_z=cl, invert=inv)
+            cl2 = None
+            if end_key in e and "grade" in e:
+                raise SpecError(f"embed {name}: give {end_key} or grade, not both")
+            if end_key in e:
+                z_end = ctx.ev(e[end_key], f"embed {name} {end_key}")
+                cl2 = z_end + (dia / 2000.0 if end_key == "invert_end" else 0.0)
+            elif "grade" in e:  # percent along at -> at_end, + rising
+                cl2 = cl + ctx.ev(e["grade"], f"embed {name} grade") / 100.0 * L / 1000.0
+            kw.update(x2=x2, y2=y2, cl_z=cl, invert=inv, cl_z2=cl2,
+                      stake_every=ctx.ev(e["stake_every"], f"embed {name} stake_every") if "stake_every" in e else None)
         pat = e.get("pattern")
         if pat:
-            nx, ny = int(pat.get("nx", 1)), int(pat.get("ny", 1))
-            dx = ctx.ev(pat.get("dx", 0), f"embed {name} pattern dx")
-            dy = ctx.ev(pat.get("dy", 0), f"embed {name} pattern dy")
-            k = 0
-            for jy in range(ny):
-                for jx in range(nx):
-                    k += 1
-                    embeds.append(Embed(f"{name}-{k}", x=x + jx * dx, y=y + jy * dy, group=name, **kw))
+            if "x2" in kw:
+                raise SpecError(f"embed {name}: patterns are for point embeds, not sleeves or rails")
+            for k, (px, py) in enumerate(_pattern(ctx, pours, pat, x, y, name), start=1):
+                embeds.append(Embed(f"{name}-{k}", x=px, y=py, group=name, **kw))
         else:
             embeds.append(Embed(name, x=x, y=y, **kw))
 
@@ -891,7 +937,7 @@ def load(path: str | Path) -> Lift:
         if of in lift.levels:
             at = ref(e["at"], where) if "at" in e else None
             em_name = None
-        elif of in ("toc", "bot", "top", "invert"):
+        elif of in ("toc", "bot", "top", "invert", "invert_end"):
             if "at" not in e:
                 raise SpecError(f"{where}: at is required")
             at = ref(e["at"], where)
@@ -899,7 +945,7 @@ def load(path: str | Path) -> Lift:
             em_name = em.name if em else None
         else:
             known = ", ".join(sorted(lift.levels)) or "none"
-            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, or a [levels] name ({known})")
+            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, invert_end, or a [levels] name ({known})")
         lift.elevs.append(
             ElevCheck(
                 float(e["value"]), at, e.get("pour"), of, qualify_ids(e, pages, where),
@@ -1006,6 +1052,50 @@ def load(path: str | Path) -> Lift:
     _build_aprons(lift)
     _validate_layers(lift)
     return lift
+
+
+def _embed_xy(ctx, pours: list[Pour], v, where: str) -> tuple[float, float]:
+    """[x, y] (expressions and @grids), or a pour corner such as "WALL.a"."""
+    if isinstance(v, str) and "." in v:
+        pn, vn = v.split(".", 1)
+        host = next((p for p in pours if p.name == pn), None)
+        if host is not None:
+            try:
+                return host.vertex(vn)
+            except SpecError as err:
+                raise SpecError(f"{where}: {err}") from None
+    return _xy(ctx, v, where)
+
+
+def _pattern(ctx, pours: list[Pour], pat: dict, x: float, y: float, name: str) -> list[tuple[float, float]]:
+    """Points of a pattern starting at (x, y).
+
+    Grid: nx, ny, dx, dy, optional rotate (degrees counter-clockwise from local +x).
+    Row: n, spacing, toward = a point the row heads for ([x, y] or "POUR.corner").
+    """
+    where = f"embed {name} pattern"
+    if "n" in pat or "toward" in pat:
+        if not ("n" in pat and "spacing" in pat and "toward" in pat):
+            raise SpecError(f"{where}: a row needs n, spacing and toward")
+        n = int(pat["n"])
+        sp = ctx.ev(pat["spacing"], f"{where} spacing")
+        tx, ty = _embed_xy(ctx, pours, pat["toward"], f"{where} toward")
+        L = math.hypot(tx - x, ty - y)
+        if L < 1.0:
+            raise SpecError(f"{where}: toward is the start point")
+        ux, uy = (tx - x) / L, (ty - y) / L
+        return [(x + ux * sp * k, y + uy * sp * k) for k in range(n)]
+    nx, ny = int(pat.get("nx", 1)), int(pat.get("ny", 1))
+    dx = ctx.ev(pat.get("dx", 0), f"{where} dx")
+    dy = ctx.ev(pat.get("dy", 0), f"{where} dy")
+    r = math.radians(ctx.ev(pat.get("rotate", 0), f"{where} rotate"))
+    c, s = math.cos(r), math.sin(r)
+    out = []
+    for jy in range(ny):
+        for jx in range(nx):
+            u, v = jx * dx, jy * dy
+            out.append((x + u * c - v * s, y + u * s + v * c))
+    return out
 
 
 _OPENING_KEYS = {"name", "pour", "face", "from", "width", "depth", "sill", "head", "height", "min_edge", "layer",

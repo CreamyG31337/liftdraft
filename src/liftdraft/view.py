@@ -198,6 +198,13 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
     for em in geometry.embeds:
         color = _rgb("LD-EMBED-ANCHOR" if em.kind == "anchor" else "LD-EMBED-SLEEVE" if em.kind == "sleeve" else "LD-EMBED")
         px, py = reg.to_pdf(em.x, em.y)
+        if em.kind == "plate":
+            pts = [pymupdf.Point(*reg.to_pdf(x, y)) for x, y in em.plate_corners()]
+            shape.draw_polyline(pts + [pts[0]])
+            shape.finish(color=color, width=0.6)
+            if labels:
+                _label(pg, reg, em.x, em.y, em.name)
+            continue
         rad = max((em.dia or 0) / 2.0 * reg.pt_per_mm, 1.5)
         shape.draw_circle(pymupdf.Point(px, py), rad)
         if em.x2 is not None:  # horizontal sleeve: centreline and far end

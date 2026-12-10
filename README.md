@@ -151,9 +151,15 @@ name = "..."
 [[joint]]          between = ["P1", "P2"], width, sheet
 [[apron]]          name, group = "fdn" | pours = [...], offset_mm, min_thickness_mm, layer = "LD-INFILL",
                    color, at = "bot" | elev = 100.0, stake, sheet_offset, sheet_min
-[[embed]]          name, kind = anchor|sleeve|point, at = [x, y], dia, proj (mm above TOC) | top (m), min_edge,
-                   pattern = { nx, ny, dx, dy }  -> names AB-1, AB-2, ...
-                   a horizontal sleeve also sets at_end = [x, y] and invert = <m> or cl_z = <m>
+[[embed]]          name, kind = anchor|sleeve|point|plate|rail, at = [x, y] or "POUR.corner", dia,
+                   proj (mm above TOC) | top (m), min_edge,
+                   pattern = { nx, ny, dx, dy, rotate = deg }  or  { n, spacing, toward = [x, y] | "POUR.corner" }
+                   -> names AB-1, AB-2, ...  (rotate: counter-clockwise from local +x)
+                   a horizontal sleeve or pipe also sets at_end = [x, y] and invert = <m> or cl_z = <m>;
+                   sloped: invert_end / cl_z_end = <m>, or grade = % along at -> at_end (+ rising)
+                   plate: size = [width, length] mm, rotate = deg; top (m), default flush with TOC; stake = 4 corners
+                   rail: at, at_end, top = top of rail (m), top_end or grade, stake_every = mm (crane rails,
+                   runway beams); it must not be below the concrete
 [[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "level:FF", "AB-1", or [x, y])
                    page = 2   qualifies a bare id when the sheet has more than one page
 [[opening]]        name, pour, face = ["a", "b"] (the corners at the two ends of one face; `from` is measured from the first),
@@ -161,9 +167,10 @@ name = "..."
                    depth (mm; omit = through), min_edge (mm), layer = "LD-OPENING", color = 6, code = "OPN", query
                    -> points W1.a W1.b (face) W1.d W1.c (back), elevations W1.sill W1.head; DXF: a box on `layer`;
                    stake: SILL and HEAD at each jamb (both faces when through)
-[[elev]]           sheet, value, at, of = toc|bot|top|invert|<level>, pour     (invert: at = a horizontal sleeve)
+[[elev]]           sheet, value, at, of = toc|bot|top|invert|invert_end|<level>, pour
+                   (invert / invert_end: at = a horizontal sleeve, pipe or rail; for a rail it is the top of rail)
 [[grade]]          sheet, pour, axis, value (% , + rising toward +axis), note
-[[given]]          sheet, embed, attr = dia|proj, value
+[[given]]          sheet, embed, attr = dia|proj|grade, value    (grade: % of a sloped pipe or rail)
 [[tie]]            sheet = [N id, E id], at, N, E
 [[angle]]          sheet, value (degrees), a, vertex, b, tol = 0.05
 [[radius]]         sheet, value, pour + corner (or arc), tol defaults to dim_mm, unit = mm|m

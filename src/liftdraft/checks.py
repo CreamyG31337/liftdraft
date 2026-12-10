@@ -15,7 +15,7 @@ import itertools
 import math
 from dataclasses import dataclass, field
 
-from shapely.geometry import Point
+from shapely.geometry import Point, Polygon
 
 from .cad import Pt, angle_deg
 from .cad3d import HorizontalEmbed
@@ -110,14 +110,17 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
                               e.value, z, "m", e.sheet, e.query))
             continue
         label = e.at.label if e.at is not None else e.of
-        if e.of == "invert":
+        if e.of in ("invert", "invert_end"):
             em = lift.embed(e.embed) if e.embed else None
             if em is None or em.x2 is None or em.cl_z is None:
                 out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet,
                                   "invert needs a horizontal sleeve (at_end and invert or cl_z)"))
                 continue
-            z = em.invert if em.invert is not None else em.cl_z - em.dia / 2000.0
-            out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), f"invert of {label}", e.value, z,
+            cl = em.cl_z if e.of == "invert" else em.z_end
+            z = cl - em.dia / 2000.0
+            where = "at the far end" if e.of == "invert_end" else ""
+            out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query),
+                              f"{'top' if em.kind == 'rail' else 'invert'} of {label} {where}".strip(), e.value, z,
                               "m", e.sheet, e.query))
             continue
         if e.of == "top":
@@ -186,11 +189,14 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         for e in members:
             if g.attr == "dia":
                 vals.append(e.dia)
+            elif g.attr == "grade":  # percent along at -> at_end, + rising
+                vals.append(None if e.x2 is None else (e.z_end - e.cl_z) * 1000.0 / e.length * 100.0)
             elif g.attr == "proj":
                 z, p = _embed_z(lift, e), (lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y))
                 vals.append(None if z is None or p is None or p.toc is None else (z - p.toc.z(e.x, e.y)) * 1000)
         m = vals[0] if vals and all(v is not None and abs(v - vals[0]) < 1e-6 for v in vals) else None
-        out.append(Result("given", _status(m is not None and abs(m - g.value) <= 0.5, g.query),
+        gtol = 0.005 if g.attr == "grade" else 0.5
+        out.append(Result("given", _status(m is not None and abs(m - g.value) <= gtol, g.query),
                           f"{g.attr} of {g.embed}", g.value / gscale, None if m is None else m / gscale, g.unit,
                           g.sheet, g.query))
 
@@ -300,6 +306,9 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         if e.x2 is not None:
             _check_horizontal(lift, e, out)
             continue
+        if e.kind == "plate":
+            _check_plate(lift, e, out)
+            continue
         p = lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y)
         pt = Point(e.x, e.y)
         if p is None or not p.polygon.buffer(0.5).contains(pt):
@@ -310,13 +319,17 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         if e.min_edge and clear < e.min_edge - 0.5:
             out.append(Result("embed", "ERROR", f"{e.name} edge distance", e.min_edge, clear, "mm", [],
                               "closer to the edge than allowed"))
+    plates = [e for e in lift.embeds if e.kind == "plate"]
+    for e, f in itertools.combinations(plates, 2):
+        if Polygon(e.plate_corners()).intersection(Polygon(f.plate_corners())).area > 1.0:
+            out.append(Result("embed", "ERROR", f"plate {e.name} overlaps plate {f.name}"))
     for e, f in itertools.combinations(lift.embeds, 2):
-        if e.x2 is not None or f.x2 is not None:
+        if e.x2 is not None or f.x2 is not None or "plate" in (e.kind, f.kind):
             continue
         d = math.hypot(e.x - f.x, e.y - f.y)
         if d < (e.dia + f.dia) / 2:
             out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", None, d, "mm"))
-    horiz = [e for e in lift.embeds if e.x2 is not None]
+    horiz = [e for e in lift.embeds if e.x2 is not None and e.kind != "rail"]
     for e, f in itertools.combinations(horiz, 2):
         gap = _as_sleeve(e).clearance_to_embed(_as_sleeve(f))
         if gap < -0.5:
@@ -448,24 +461,51 @@ embed_z = _embed_z
 
 
 def _as_sleeve(e) -> HorizontalEmbed:
-    return HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z if e.cl_z is not None else 0.0, e.dia, "LD-EMBED-SLEEVE")
+    return HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z if e.cl_z is not None else 0.0, e.dia,
+                           "LD-EMBED-SLEEVE", e.cl_z2)
+
+
+def _check_plate(lift: Lift, e, out: list[Result]) -> None:
+    """A plate lies inside the concrete in plan, min_edge clear of the edge."""
+    poly = Polygon(e.plate_corners())
+    p = lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y)
+    if p is None or not p.polygon.buffer(0.5).covers(poly):
+        out.append(Result("embed", "ERROR", f"plate {e.name} is not inside {'pour ' + e.pour if e.pour else 'any pour'}",
+                          note="the plate hangs over the edge, sits in a joint, or is off the concrete"))
+        return
+    clear = p.polygon.boundary.distance(poly) if p.polygon.contains(poly) else 0.0
+    if e.min_edge and clear < e.min_edge - 0.5:
+        out.append(Result("embed", "ERROR", f"plate {e.name} edge distance", e.min_edge, clear, "mm", [],
+                          "plate closer to the edge than allowed"))
 
 
 def _check_horizontal(lift: Lift, e, out: list[Result]) -> None:
     from shapely.geometry import LineString
     p = lift.pour(e.pour) if e.pour else pour_at(lift, e.x, e.y)
     centre = LineString([(e.x, e.y), (e.x2, e.y2)])
+    what = "rail" if e.kind == "rail" else "horizontal sleeve"
     if p is None or not p.polygon.buffer(0.5).covers(centre):
         out.append(Result("embed", "ERROR", f"{e.name} is not inside {'pour ' + e.pour if e.pour else 'any pour'}",
-                          note="horizontal sleeve leaves the concrete"))
+                          note=f"{what} leaves the concrete"))
         return
     clear = p.polygon.boundary.distance(centre) - e.dia / 2
     if e.min_edge and clear < e.min_edge - 0.5:
         out.append(Result("embed", "ERROR", f"{e.name} edge distance", e.min_edge, clear, "mm", [],
                           "closer to the edge than allowed"))
+    if e.kind == "rail":
+        if p.toc is not None:
+            below = [(p.toc.z(x, y) - z) * 1000.0 for x, y, z in ((e.x, e.y, e.cl_z), (e.x2, e.y2, e.z_end))]
+            if max(below) > 0.5:
+                out.append(Result("embed", "ERROR", f"rail {e.name} is below the concrete", 0.0, -max(below), "mm",
+                                  [], "top of rail under TOC: wrong rail elevation, or the pour top is wrong"))
+        return
     if p.toc is not None and p.bot is not None and e.cl_z is not None:
-        top = (p.toc.z(e.x, e.y) - e.cl_z) * 1000.0 - e.dia / 2
-        bot = (e.cl_z - p.bot.z(e.x, e.y)) * 1000.0 - e.dia / 2
+        # cover at both ends; planes and a straight pipe are both linear, so the ends are the worst case
+        tops, bots = [], []
+        for x, y, z in ((e.x, e.y, e.cl_z), (e.x2, e.y2, e.z_end)):
+            tops.append((p.toc.z(x, y) - z) * 1000.0 - e.dia / 2)
+            bots.append((z - p.bot.z(x, y)) * 1000.0 - e.dia / 2)
+        top, bot = min(tops), min(bots)
         if top < -0.5 or bot < -0.5:
             out.append(Result("embed", "ERROR", f"{e.name} vertical cover", 0.0, min(top, bot), "mm", [],
                               "sleeve cuts the top or the bottom of the pour"))
@@ -480,9 +520,9 @@ def _check_vertical_vs_horizontal(lift: Lift, horiz: list, out: list[Result]) ->
     from shapely.geometry import LineString
     for s in horiz:
         bore = LineString([(s.x, s.y), (s.x2, s.y2)])
-        top_of_bore = s.cl_z + s.dia / 2000.0 if s.cl_z is not None else None
+        top_of_bore = max(s.cl_z, s.z_end) + s.dia / 2000.0 if s.cl_z is not None else None
         for v in lift.embeds:
-            if v.x2 is not None or not v.dia:
+            if v.x2 is not None or not v.dia or v.kind == "plate":
                 continue
             gap = bore.distance(Point(v.x, v.y)) - (s.dia + v.dia) / 2
             if gap >= -0.5:
@@ -546,13 +586,21 @@ def _check_openings(lift: Lift, out: list[Result]) -> None:
         fp = o.footprint
         for e in lift.embeds:
             if e.x2 is not None:
+                if e.kind == "rail":
+                    continue
                 bore = LineString([(e.x, e.y), (e.x2, e.y2)]).buffer(e.dia / 2 or 0.5)
                 if e.cl_z is None or bore.intersection(fp).area <= 1.0:
                     continue
                 r = e.dia / 2000.0
-                if min(o.head, e.cl_z + r) - max(o.sill, e.cl_z - r) > _Z_EPS:
+                lo, hi = min(e.cl_z, e.z_end) - r, max(e.cl_z, e.z_end) + r
+                if min(o.head, hi) - max(o.sill, lo) > _Z_EPS:
                     out.append(Result("opening", "ERROR", f"sleeve {e.name} runs through opening {o.name}", note=(
-                        f"bore EL {e.cl_z - r:.3f} to {e.cl_z + r:.3f}, opening {o.sill:.3f} to {o.head:.3f}")))
+                        f"bore EL {lo:.3f} to {hi:.3f}, opening {o.sill:.3f} to {o.head:.3f}")))
+                continue
+            if e.kind == "plate":
+                if Polygon(e.plate_corners()).intersection(fp).area > 1.0:
+                    out.append(Result("opening", "WARN", f"plate {e.name} is over opening {o.name} in plan",
+                                      note="confirm the plate is above the head"))
                 continue
             if Point(e.x, e.y).buffer(max(e.dia / 2, 0.5)).intersection(fp).area <= 0.0:
                 continue

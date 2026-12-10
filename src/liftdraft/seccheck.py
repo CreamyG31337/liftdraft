@@ -36,8 +36,8 @@ PAPER_MM_PT = 72.0 / 25.4  # PDF points per paper millimetre
 
 def model_cut(lift: Lift, sc: dict) -> SectionCut:
     """The cut the overlay draws and the check measures: pours, horizontal sleeves, openings."""
-    sleeves = [HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z, e.dia)
-               for e in lift.embeds if e.x2 is not None and e.cl_z is not None]
+    sleeves = [HorizontalEmbed(e.name, Pt(e.x, e.y), Pt(e.x2, e.y2), e.cl_z, e.dia, cl_z2=e.cl_z2)
+               for e in lift.embeds if e.x2 is not None and e.cl_z is not None and e.kind != "rail"]
     return cut_section(lift.pours, Pt(*sc["p0"]), Pt(*sc["p1"]), sleeves, getattr(lift, "openings", None) or None)
 
 

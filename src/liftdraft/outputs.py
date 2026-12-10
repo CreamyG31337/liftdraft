@@ -63,12 +63,30 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
     for e in lift.embeds:
         N, E = lift.site.to_site(e.x, e.y)
         z = e.cl_z if e.cl_z is not None else embed_z(lift, e)
-        label = {"anchor": "AB", "sleeve": "SLV"}.get(e.kind, e.kind.upper())
-        rows.append((n, N, E, z, f"{e.name} {label}" + (f" D{e.dia:g}" if e.dia else "")))
+        label = {"anchor": "AB", "sleeve": "SLV", "rail": "TOR", "plate": "PL"}.get(e.kind, e.kind.upper())
+        dia = f" D{e.dia:g}" if e.dia else ""
+        if e.kind == "plate":
+            for k, (x, y) in enumerate(e.plate_corners(), start=1):
+                Nc, Ec = lift.site.to_site(x, y)
+                rows.append((n, Nc, Ec, z, f"{e.name}.{k} {label}"))
+                n += 1
+            continue
+        rows.append((n, N, E, z, f"{e.name} {label}{dia}"))
         n += 1
         if e.x2 is not None:
+            if e.stake_every:
+                L = e.length
+                steps = int(L // e.stake_every)
+                for k in range(1, steps + 1):
+                    ch = k * e.stake_every
+                    if L - ch < 1.0:
+                        break
+                    t = ch / L
+                    Nk, Ek = lift.site.to_site(e.x + t * (e.x2 - e.x), e.y + t * (e.y2 - e.y))
+                    rows.append((n, Nk, Ek, e.cl_z + t * (e.z_end - e.cl_z), f"{e.name}+{ch:.0f} {label}{dia}"))
+                    n += 1
             N2, E2 = lift.site.to_site(e.x2, e.y2)
-            rows.append((n, N2, E2, z, f"{e.name}-END {label}" + (f" D{e.dia:g}" if e.dia else "")))
+            rows.append((n, N2, E2, e.z_end, f"{e.name}-END {label}{dia}"))
             n += 1
     for o in lift.openings:
         faces = ("ab", "dc") if o.depth is None else ("ab",)  # a pocket's back corners can't be set out
@@ -198,7 +216,8 @@ def write_dxf(lift: Lift, path: Path) -> Path:
     doc.header["$LTSCALE"] = 0.6  # CENTER2 gridlines read well at site scale (same as the survey GL exports)
     doc.appids.new(TRIMBLE_NAME)
     msp = doc.modelspace()
-    for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3), ("LD-STAKE", 4)]:
+    for name, color in [("LD-EMBED-ANCHOR", 1), ("LD-EMBED-SLEEVE", 5), ("LD-EMBED", 3), ("LD-STAKE", 4),
+                        ("LD-EMBED-PLATE", 30), ("LD-RAIL", 6)]:
         _aci_layer(doc, name, color)
     if lift.grid_layer not in doc.layers:
         doc.layers.add(lift.grid_layer, color=40, linetype="CENTER2")
@@ -267,17 +286,23 @@ def write_dxf(lift: Lift, path: Path) -> Path:
                                             dxfattribs={"layer": a.layer, **bylayer}), a.name)
     for e in lift.embeds:
         z = (e.cl_z if e.cl_z is not None else embed_z(lift, e)) or zmin
-        layer = {"anchor": "LD-EMBED-ANCHOR", "sleeve": "LD-EMBED-SLEEVE"}.get(e.kind, "LD-EMBED")
+        layer = {"anchor": "LD-EMBED-ANCHOR", "sleeve": "LD-EMBED-SLEEVE", "plate": "LD-EMBED-PLATE",
+                 "rail": "LD-RAIL"}.get(e.kind, "LD-EMBED")
         E_, N_ = EN(e.x, e.y)
-        if e.x2 is not None:
+        if e.kind == "plate":
+            ring = [(*EN(x, y), z) for x, y in e.plate_corners()]
+            ents = [msp.add_polyline3d(ring, close=True, dxfattribs={"layer": layer, **bylayer}),
+                    msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer})]
+        elif e.x2 is not None:
             E2, N2 = EN(e.x2, e.y2)
-            ents = [msp.add_line((E_, N_, z), (E2, N2, z), dxfattribs={"layer": layer, **bylayer})]
+            z2 = e.z_end
+            ents = [msp.add_line((E_, N_, z), (E2, N2, z2), dxfattribs={"layer": layer, **bylayer})]
             if e.dia:
-                for c in ((E_, N_), (E2, N2)):  # the bore, standing in the wall face at each end
-                    ring = _ring_across((E_, N_), (E2, N2), c, z, e.dia / 2000.0)
+                for c, zc in (((E_, N_), z), ((E2, N2), z2)):  # the bore, standing in the wall face at each end
+                    ring = _ring_across((E_, N_), (E2, N2), c, zc, e.dia / 2000.0)
                     ents.append(msp.add_polyline3d(ring, close=True, dxfattribs={"layer": layer, **bylayer}))
             ents.append(msp.add_point((E_, N_, z), dxfattribs={"layer": layer, **bylayer}))
-            ents.append(msp.add_point((E2, N2, z), dxfattribs={"layer": layer, **bylayer}))
+            ents.append(msp.add_point((E2, N2, z2), dxfattribs={"layer": layer, **bylayer}))
         elif e.dia:
             ents = [msp.add_circle((E_, N_, z), e.dia / 2000.0, dxfattribs={"layer": layer}),
                     msp.add_point((E_, N_, z), dxfattribs={"layer": layer})]
@@ -425,6 +450,8 @@ def overlay_fit(lift: Lift, reg: sh.Registration, tol_mm: float = 25.0) -> list[
     for e in lift.embeds:
         if not len(circ):
             break
+        if e.kind in ("plate", "rail"):  # not drawn as circles
+            continue
         px, py = reg.to_pdf(e.x, e.y)
         d = float(np.hypot(circ[:, 0] - px, circ[:, 1] - py).min()) / reg.pt_per_mm
         if d > tol_mm:
@@ -515,6 +542,10 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
                 shape.draw_polyline([pymupdf.Point(*reg.to_pdf(x, y)) for x, y in ring.coords])
         for e in lift.embeds:
             c = pymupdf.Point(*reg.to_pdf(e.x, e.y))
+            if e.kind == "plate":
+                pts = [pymupdf.Point(*reg.to_pdf(x, y)) for x, y in e.plate_corners()]
+                shape.draw_polyline(pts + [pts[0]])
+                continue
             rad = max(e.dia / 2 * reg.pt_per_mm, 1.2)
             shape.draw_circle(c, rad)
             if e.x2 is not None:

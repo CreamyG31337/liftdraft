@@ -188,7 +188,7 @@ def _pair_rings(us: Polyline3D, to: Polyline3D) -> list[tuple[Pt3, Pt3]]:
 
 @dataclass
 class HorizontalEmbed:
-    """A sleeve or pipe lying in plan, centreline from start to end at one elevation."""
+    """A sleeve or pipe lying in plan, centreline from start (at cl_z) to end (at cl_z2, or level)."""
 
     name: str
     start: Pt
@@ -196,6 +196,20 @@ class HorizontalEmbed:
     cl_z: float
     dia_mm: float
     layer: str = "LD-EMBED-SLEEVE"
+    cl_z2: float | None = None
+
+    @property
+    def z_end(self) -> float:
+        return self.cl_z if self.cl_z2 is None else self.cl_z2
+
+    def z_at(self, x: float, y: float) -> float:
+        """Centreline elevation at the plan point nearest (x, y) on the centreline."""
+        L2 = (self.end.x - self.start.x) ** 2 + (self.end.y - self.start.y) ** 2
+        if L2 < 1e-12:
+            return self.cl_z
+        t = ((x - self.start.x) * (self.end.x - self.start.x) + (y - self.start.y) * (self.end.y - self.start.y)) / L2
+        t = max(0.0, min(1.0, t))
+        return self.cl_z + t * (self.z_end - self.cl_z)
 
     @classmethod
     def from_invert(cls, name: str, start, end, invert_z: float, dia_mm: float,
@@ -217,14 +231,14 @@ class HorizontalEmbed:
         else:
             side = -(solid_xy.distance(centre) + radius)
         return {
-            "top_mm": (float(z_top) - self.cl_z) * 1000.0 - radius,
-            "bottom_mm": (self.cl_z - float(z_bot)) * 1000.0 - radius,
+            "top_mm": (float(z_top) - max(self.cl_z, self.z_end)) * 1000.0 - radius,
+            "bottom_mm": (min(self.cl_z, self.z_end) - float(z_bot)) * 1000.0 - radius,
             "side_mm": float(side),
         }
 
     def clearance_to_embed(self, other: HorizontalEmbed) -> float:
         """3D gap between the two bores, millimetres. Negative means they clash."""
-        d = _seg_dist_mm(self.start, self.end, self.cl_z, other.start, other.end, other.cl_z)
+        d = _seg_dist_mm(self.start, self.end, self.cl_z, other.start, other.end, other.cl_z, self.z_end, other.z_end)
         return d - (self.dia_mm + other.dia_mm) / 2.0
 
 
@@ -244,12 +258,15 @@ def _dot(p, q) -> float:
     return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
 
 
-def _seg_dist_mm(a: Pt, b: Pt, za: float, c: Pt, d: Pt, zc: float) -> float:
-    """Minimum distance between two 3D segments. Plan is mm, elevation is m, result is mm."""
+def _seg_dist_mm(a: Pt, b: Pt, za: float, c: Pt, d: Pt, zc: float, zb: float | None = None,
+                 zd: float | None = None) -> float:
+    """Minimum distance between two 3D segments. Plan is mm, elevation is m, result is mm.
+
+    za / zc are the elevations at a and c; zb / zd at b and d (default: level)."""
     p = (a.x, a.y, za * 1000.0)
-    q = (b.x, b.y, za * 1000.0)
+    q = (b.x, b.y, (za if zb is None else zb) * 1000.0)
     r = (c.x, c.y, zc * 1000.0)
-    s = (d.x, d.y, zc * 1000.0)
+    s = (d.x, d.y, (zc if zd is None else zd) * 1000.0)
     u, v, w0 = _sub(q, p), _sub(s, r), _sub(p, r)
     aa, bb, cc = _dot(u, u), _dot(u, v), _dot(v, v)
     dd, ee = _dot(u, w0), _dot(v, w0)
@@ -344,7 +361,7 @@ def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] |
         hit = intersect_lines(line(em.start, em.end), cut, infinite=False)
         if hit is None:
             continue
-        circles.append((station(hit.x, hit.y), em.cl_z, em.dia_mm / 2.0, em.name))
+        circles.append((station(hit.x, hit.y), em.z_at(hit.x, hit.y), em.dia_mm / 2.0, em.name))
     return SectionCut(a, b, segments, circles)
 
 
