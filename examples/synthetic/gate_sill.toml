@@ -1,0 +1,88 @@
+# Synthetic gate sill: primary anchors in a second-stage pocket, the sill embed line, end plates.
+# Made-up coordinates, N 1000 / E 2000, on a skewed grid. Every point carries a setting-out
+# tolerance; `check` writes them to synthetic-gate-sill-setout.csv, and
+#   python -m liftdraft asbuilt examples/synthetic/gate_sill.toml examples/synthetic/gate_sill_shots.csv
+# checks the made-up as-built shots against them.
+
+name = "synthetic-gate-sill"
+
+[site]
+origin = { at = [0, 0], N = 1000.000, E = 2000.000 }
+bearing_deg = 25                       # local +y points 25 degrees east of grid north
+
+[output]
+tol_in_code = true                     # stake codes carry their tolerance: "AB-3 AB D25 H10 V10 R3"
+
+# ---- tolerances, mm, plus or minus (made-up values: use the spec's)
+[tolerance.setout]                     # everything without its own: formwork corners
+h = 10
+v = 10
+
+[tolerance.class.PRIMARY]              # first-stage anchors: loose each, tight as a template
+h = 10
+v = 10
+relative = 3
+
+[tolerance.class.SILL]                 # the sill line: across the gate's line is what seals
+along = 5
+across = 1.5
+v = 1
+
+[tolerance.class.PLATE]
+h = 2
+v = 1
+
+[tolerance.class.BLOCKOUT]
+h = 15
+v = 10
+
+# ---- the pour and its second-stage pocket
+[[pour]]
+name = "SILL"
+outline = [{ n = "a", x = 0, y = 0 }, { n = "b", x = 6000, y = 0 }, { n = "c", x = 6000, y = 3000 }, { n = "d", x = 0, y = 3000 }]
+bot = 99.000
+toc = 100.000
+
+[[recess]]                             # second-stage blockout along the gate line
+name = "SS1"
+pour = "SILL"
+outline = [{ n = "a", x = 500, y = 1200 }, { n = "b", x = 5500, y = 1200 }, { n = "c", x = 5500, y = 1800 }, { n = "d", x = 500, y = 1800 }]
+floor = 99.700
+min_cover = 300
+tolerance = "BLOCKOUT"
+
+# ---- first-stage anchors in the pocket floor, a row of 11 at 450
+[[embed]]
+name = "AB"
+kind = "anchor"
+at = [750, 1500]
+dia = 25
+top = 99.850
+pattern = { n = 11, spacing = 450, toward = [5250, 1500] }
+tolerance = "PRIMARY"
+
+# ---- the sill embed line (set in second stage), top flush with the finished sill
+[[embed]]
+name = "SL1"
+kind = "rail"
+at = [600, 1500]
+at_end = [5400, 1500]
+top = 100.000
+stake_every = 1200
+pour = "SILL"
+tolerance = "SILL"                     # along/across take the line's own direction
+
+# ---- bearing plates at each end of the sill line
+[[embed]]
+name = "PL1"
+kind = "plate"
+at = [300, 1500]
+size = [300, 300]
+tolerance = "PLATE"
+
+[[embed]]
+name = "PL2"
+kind = "plate"
+at = [5700, 1500]
+size = [300, 300]
+tolerance = "PLATE"

@@ -62,6 +62,8 @@ class Pour:
     to_vertices: list | None = None  # battered top outline, local mm
     batter_hv: float | None = None
     batter_direction: str = "in"
+    tolerance: object = None
+    tol: Tol | None = None
 
     @property
     def polygon(self) -> Polygon:
@@ -111,6 +113,8 @@ class Embed:
     size: tuple[float, float] | None = None  # plate: width along its x, length along its y (mm)
     rotate: float = 0.0  # plate / pattern: degrees counter-clockwise from local +x
     stake_every: float | None = None  # linear embed: stake points every this many mm along it
+    tolerance: object = None  # class name or table, resolved to `tol`
+    tol: Tol | None = None
 
     @property
     def z_end(self) -> float | None:
@@ -126,6 +130,40 @@ class Embed:
         c, s = math.cos(math.radians(self.rotate)), math.sin(math.radians(self.rotate))
         return [(self.x + u * c - v * s, self.y + u * s + v * c)
                 for u, v in ((-w / 2, -l / 2), (w / 2, -l / 2), (w / 2, l / 2), (-w / 2, l / 2))]
+
+
+@dataclass
+class Tol:
+    """Setting-out tolerance, millimetres, plus or minus.
+
+    `h` is radial in plan. `along` / `across` split plan error on an axis (a gate guide's line, a
+    rail): `axis_deg` is that axis, counter-clockwise from local +x. `v` is vertical. `relative`
+    applies within a group after the group is best-fitted as a whole (an anchor template: the
+    bolts must sit right relative to each other, the template as a whole has `h`).
+    """
+
+    name: str = ""
+    h: float | None = None
+    along: float | None = None
+    across: float | None = None
+    axis_deg: float | None = None
+    v: float | None = None
+    relative: float | None = None
+
+    def label(self) -> str:
+        """Short text for a stake code, e.g. "H3 V2", "A5 X2 V2 R1"."""
+        parts = []
+        if self.h is not None:
+            parts.append(f"H{self.h:g}")
+        if self.along is not None:
+            parts.append(f"A{self.along:g}")
+        if self.across is not None:
+            parts.append(f"X{self.across:g}")
+        if self.v is not None:
+            parts.append(f"V{self.v:g}")
+        if self.relative is not None:
+            parts.append(f"R{self.relative:g}")
+        return " ".join(parts)
 
 
 @dataclass
@@ -161,6 +199,8 @@ class Opening:
     head_cut: float = 0.0
     notch_top: bool = False
     notch_bottom: bool = False
+    tolerance: object = None
+    tol: Tol | None = None
 
     @property
     def footprint(self) -> Polygon:
@@ -181,6 +221,8 @@ class Recess:
     color: int = 5
     code: str = "RCS"
     query: str = ""
+    tolerance: object = None
+    tol: Tol | None = None
 
     @property
     def polygon(self) -> Polygon:
@@ -373,6 +415,17 @@ class Site:
         N = self.N0 + (-dx * math.sin(r) + dy * math.cos(r)) / 1000.0
         return N, E
 
+    def to_local(self, N: float, E: float) -> tuple[float, float]:
+        """(N, E) metres -> local mm. Inverse of `to_site`."""
+        r = math.radians(self.bearing_deg)
+        de, dn = (E - self.E0) * 1000.0, (N - self.N0) * 1000.0
+        return self.ox + de * math.cos(r) - dn * math.sin(r), self.oy + de * math.sin(r) + dn * math.cos(r)
+
+    def local_delta(self, dN_mm: float, dE_mm: float) -> tuple[float, float]:
+        """A small (dN, dE) on the ground in mm, as (dx, dy) in the local frame."""
+        r = math.radians(self.bearing_deg)
+        return dE_mm * math.cos(r) - dN_mm * math.sin(r), dE_mm * math.sin(r) + dN_mm * math.cos(r)
+
 
 @dataclass
 class SheetPage:
@@ -462,6 +515,9 @@ class Lift:
     batters: list[BatterCheck] = field(default_factory=list)
     openings: list[Opening] = field(default_factory=list)
     recesses: list[Recess] = field(default_factory=list)
+    tol_classes: dict[str, Tol] = field(default_factory=dict)  # [tolerance.class.NAME]
+    tol_default: Tol | None = None  # [tolerance.setout]: everything without its own
+    tol_in_code: bool = False  # [output] tol_in_code: append "H3 V2" to each stake code
     continuous: list[set[str]] = field(default_factory=list)  # [[contact]] continuous = true: tops must meet
     tol_elev: float = 0.001
 
@@ -767,6 +823,7 @@ def load(path: str | Path) -> Lift:
             fillets=fillet_info,
             batter_hv=_batter_hv(batter.get("hv")) if batter else None,
             batter_direction=str(batter.get("direction") or "in"),
+            tolerance=p.get("tolerance"),
         ))
 
     embeds: list[Embed] = []
@@ -782,6 +839,7 @@ def load(path: str | Path) -> Lift:
             min_edge=ctx.ev(e.get("min_edge", 0), f"embed {name} min_edge"),
             pour=e.get("pour"),
             rotate=ctx.ev(e.get("rotate", 0), f"embed {name} rotate"),
+            tolerance=e.get("tolerance"),
         )
         if kind == "plate":
             sz = e.get("size")
@@ -887,6 +945,7 @@ def load(path: str | Path) -> Lift:
         grid_layer=str(raw.get("output", {}).get("grid_layer", "LD-GRID")).strip() or "LD-GRID",
         label=str(raw.get("output", {}).get("label", "")).strip(),
         grid_labels=bool(raw.get("output", {}).get("grid_labels", False)),
+        tol_in_code=bool(raw.get("output", {}).get("tol_in_code", False)),
         tie_tol_mm=tol_tie,
         contacts=[],
         openings=openings,
@@ -1154,6 +1213,7 @@ def load(path: str | Path) -> Lift:
     _build_recesses(lift)
     _build_aprons(lift)
     _validate_layers(lift)
+    _resolve_tolerances(lift, tol, ref)
     return lift
 
 
@@ -1201,7 +1261,7 @@ def _pattern(ctx, pours: list[Pour], pat: dict, x: float, y: float, name: str) -
     return out
 
 
-_RECESS_KEYS = {"name", "pour", "outline", "floor", "min_cover", "layer", "color", "code", "query", "note"}
+_RECESS_KEYS = {"name", "pour", "outline", "floor", "min_cover", "layer", "color", "code", "query", "note", "tolerance"}
 
 
 def _parse_recess(ctx, pours: list[Pour], raw: dict, i: int) -> Recess:
@@ -1228,7 +1288,8 @@ def _parse_recess(ctx, pours: list[Pour], raw: dict, i: int) -> Recess:
                   min_cover=ctx.ev(raw.get("min_cover", 0), f"{where} min_cover"),
                   layer=str(raw.get("layer") or "LD-RECESS"),
                   color=_aci(raw["color"], f"{where} color") if "color" in raw else 5,
-                  code=str(raw.get("code") or "RCS"), query=str(raw.get("query") or ""))
+                  code=str(raw.get("code") or "RCS"), query=str(raw.get("query") or ""),
+                  tolerance=raw.get("tolerance"))
 
 
 def _build_recesses(lift: Lift) -> None:
@@ -1254,7 +1315,7 @@ def _build_recesses(lift: Lift) -> None:
 
 
 _OPENING_KEYS = {"name", "pour", "face", "from", "width", "depth", "sill", "head", "height", "min_edge", "layer",
-                 "color", "code", "query", "note"}
+                 "color", "code", "query", "note", "tolerance"}
 
 
 def _parse_opening(ctx, pours: list[Pour], raw: dict, i: int) -> Opening:
@@ -1312,7 +1373,7 @@ def _parse_opening(ctx, pours: list[Pour], raw: dict, i: int) -> Opening:
         color=_aci(raw["color"], f"{where} color") if "color" in raw else 6,
         code=str(raw.get("code") or "OPN"),
         query=str(raw.get("query") or ""),
-        corners=corners, face_len=L, thickness=(ta, tb),
+        corners=corners, face_len=L, thickness=(ta, tb), tolerance=raw.get("tolerance"),
     )
 
 
@@ -1361,6 +1422,70 @@ def _build_openings(lift: Lift) -> None:
             o.head_cut = o.head
         if o.head <= o.sill:
             raise SpecError(f"opening {o.name}: head {o.head:.3f} is not above sill {o.sill:.3f}")
+
+
+_TOL_KEYS = {"h", "along", "across", "axis", "v", "relative"}
+
+
+def _make_tol(raw, name: str, where: str, ref) -> Tol:
+    if not isinstance(raw, dict):
+        raise SpecError(f"{where}: a tolerance is a table of h, along, across, axis, v, relative (mm)")
+    extra = set(raw) - _TOL_KEYS
+    if extra:
+        raise SpecError(f"{where}: unknown tolerance key(s) {', '.join(sorted(extra))}")
+    t = Tol(name, **{k: float(raw[k]) for k in ("h", "along", "across", "v", "relative") if k in raw})
+    for k in ("h", "along", "across", "v", "relative"):
+        val = getattr(t, k)
+        if val is not None and val <= 0:
+            raise SpecError(f"{where}: {k} must be positive")
+    if t.h is not None and (t.along is not None or t.across is not None):
+        raise SpecError(f"{where}: give h, or along/across, not both")
+    ax = raw.get("axis")
+    if isinstance(ax, (int, float)):
+        t.axis_deg = float(ax)
+    elif isinstance(ax, (list, tuple)) and len(ax) == 2:
+        a, b = ref(ax[0], where + " axis"), ref(ax[1], where + " axis")
+        if None in (a.x, a.y, b.x, b.y):
+            raise SpecError(f"{where}: axis needs two plan points")
+        t.axis_deg = math.degrees(math.atan2(b.y - a.y, b.x - a.x))
+    elif ax is not None:
+        raise SpecError(f"{where}: axis = degrees (counter-clockwise from local +x) or two points")
+    return t
+
+
+def _resolve_tolerances(lift: Lift, tol_raw: dict, ref) -> None:
+    """[tolerance.class.NAME] tables, [tolerance.setout] default, and each object's `tolerance`."""
+    for name, raw in (tol_raw.get("class") or {}).items():
+        lift.tol_classes[str(name)] = _make_tol(raw, str(name), f"tolerance class {name}", ref)
+    if tol_raw.get("setout"):
+        lift.tol_default = _make_tol(tol_raw["setout"], "setout", "[tolerance.setout]", ref)
+    owners = ([("pour", p) for p in lift.pours] + [("embed", e) for e in lift.embeds]
+              + [("opening", o) for o in lift.openings] + [("recess", r) for r in lift.recesses])
+    for kind, obj in owners:
+        raw = obj.tolerance
+        if raw is None:
+            continue
+        where = f"{kind} {obj.name} tolerance"
+        if isinstance(raw, str):
+            if raw not in lift.tol_classes:
+                known = ", ".join(sorted(lift.tol_classes)) or "none"
+                raise SpecError(f"{where}: no class {raw!r} (known: {known})")
+            base = lift.tol_classes[raw]
+            obj.tol = Tol(**{**base.__dict__})
+        else:
+            obj.tol = _make_tol(raw, "", where, ref)
+        if kind == "embed" and obj.x2 is not None and obj.tol.axis_deg is None:
+            obj.tol.axis_deg = math.degrees(math.atan2(obj.y2 - obj.y, obj.x2 - obj.x))  # a rail's own line
+        if (obj.tol.along is not None or obj.tol.across is not None) and obj.tol.axis_deg is None:
+            raise SpecError(f"{where}: along/across need an axis (degrees or two points; a rail or pipe "
+                            "uses its own line)")
+    d = lift.tol_default
+    if d is not None and (d.along is not None or d.across is not None) and d.axis_deg is None:
+        raise SpecError("[tolerance.setout]: along/across need an axis")
+
+
+def tolerance_of(lift: Lift, owner) -> Tol | None:
+    return getattr(owner, "tol", None) or lift.tol_default
 
 
 def _batter_hv(value) -> float:
