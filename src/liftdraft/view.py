@@ -62,6 +62,9 @@ def resolve_xy(geometry, target) -> tuple[float, float]:
             return geometry.pour(pour_name).vertex(vert)
         except Exception:
             pass
+        o = geometry.opening(pour_name) if hasattr(geometry, "opening") else None
+        if o is not None and vert in o.corners:
+            return o.corners[vert]
     em = geometry.embed(name)
     if em is not None:
         return em.x, em.y
@@ -204,6 +207,13 @@ def _draw_geometry(shape, reg, geometry, labels: bool, pg) -> None:
         shape.finish(color=color, width=0.6)
         if labels:
             _label(pg, reg, em.x, em.y, em.name)
+    for o in getattr(geometry, "openings", []):  # footprint, dashed; corners a b on the face, d c behind
+        pts = [pymupdf.Point(*reg.to_pdf(*o.corners[k])) for k in "abcda"]
+        shape.draw_polyline(pts)
+        shape.finish(color=(0.85, 0.1, 0.75), width=0.6, dashes="[2 1.5] 0")
+        if labels:
+            for k in "abcd":
+                _label(pg, reg, *o.corners[k], f"{o.name}.{k}")
 
 
 def _line(shape, reg, x0, y0, x1, y1, color) -> None:
@@ -324,6 +334,14 @@ def inspect_geometry(geometry) -> str:
     for em in lift.embeds:
         north, east = lift.site.to_site(em.x, em.y)
         lines.append(f"PT {em.name}  x {em.x:.3f}  y {em.y:.3f}  N {north:.4f}  E {east:.4f}")
+    for o in getattr(lift, "openings", []):
+        for k in "abcd":
+            x, y = o.corners[k]
+            north, east = lift.site.to_site(x, y)
+            lines.append(f"PT {o.name}.{k}  x {x:.3f}  y {y:.3f}  N {north:.4f}  E {east:.4f}")
+        lines.append(f"OPENING {o.name} in {o.pour}  face {o.face[0]}-{o.face[1]}  from {o.along:g}  width {o.width:g}  "
+                     f"sill {o.sill:.3f}  head {o.head:.3f}  "
+                     + ("through" if o.depth is None else f"pocket {o.depth:g} deep"))
     return "\n".join(lines)
 
 

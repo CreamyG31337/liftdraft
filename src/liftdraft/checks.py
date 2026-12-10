@@ -110,6 +110,16 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
                               e.value, z, "m", e.sheet, e.query))
             continue
         label = e.at.label if e.at is not None else e.of
+        if e.of == "invert":
+            em = lift.embed(e.embed) if e.embed else None
+            if em is None or em.x2 is None or em.cl_z is None:
+                out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet,
+                                  "invert needs a horizontal sleeve (at_end and invert or cl_z)"))
+                continue
+            z = em.invert if em.invert is not None else em.cl_z - em.dia / 2000.0
+            out.append(Result("elev", _status(abs(z - e.value) <= e.tol, e.query), f"invert of {label}", e.value, z,
+                              "m", e.sheet, e.query))
+            continue
         if e.of == "top":
             if e.at is None or e.at.x is None:
                 out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, "elevation needs a point"))
@@ -125,7 +135,8 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
             if err:
                 out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, err))
                 continue
-            what = f"U/S at {label}" if e.of == "bot" else f"TOC at {label}"
+            what = (label if e.at is not None and e.at.surface == "opening" else
+                    f"U/S at {label}" if e.of == "bot" else f"TOC at {label}")
         else:
             out.append(Result("elev", "ERROR", label, e.value, None, "m", e.sheet, f"unknown elevation {e.of!r}"))
             continue
@@ -311,6 +322,7 @@ def run(lift: Lift, sheet_values: dict[str, float] | None = None, numbers=None) 
         if gap < -0.5:
             out.append(Result("embed", "ERROR", f"{e.name} clashes with {f.name}", 0.0, gap, "mm"))
     _check_vertical_vs_horizontal(lift, horiz, out)
+    _check_openings(lift, out)
 
     # ---- citations: the number the spec typed is the number printed at that id
     if sheet_values is not None:
@@ -482,6 +494,74 @@ def _check_vertical_vs_horizontal(lift: Lift, horiz: list, out: list[Result]) ->
             else:
                 out.append(Result("embed", "ERROR", f"{v.name} clashes with {s.name}", 0.0, gap, "mm", [],
                                   "a vertical embed crosses the horizontal sleeve in plan"))
+
+
+def _check_openings(lift: Lift, out: list[Result]) -> None:
+    """Openings sit on their face, inside the concrete, with the cover asked for, and clear of embeds."""
+    from shapely.geometry import LineString
+    for o in lift.openings:
+        bad = "QUERY" if o.query else "ERROR"
+        host = lift.pour(o.pour)
+        fp = o.footprint
+        tag = f"opening {o.name}"
+        if o.along < -0.5 or o.along + o.width > o.face_len + 0.5:
+            out.append(Result("opening", bad, f"{tag} runs past the end of face {o.face[0]}-{o.face[1]}",
+                              o.face_len, o.along + o.width, "mm", [], o.query or
+                              f"jambs at {o.along:g} and {o.along + o.width:g} mm on a {o.face_len:.0f} mm face"))
+            continue
+        if not host.polygon.buffer(0.5).covers(fp):
+            out.append(Result("opening", bad, f"{tag} leaves pour {host.name} in plan", note=o.query or
+                              "the opening's footprint is not inside the wall: wrong face, or the wall changes shape"))
+        if o.depth is not None and o.depth > min(o.thickness) + 0.5:
+            out.append(Result("opening", bad, f"{tag} is deeper than the wall", min(o.thickness), o.depth, "mm", [],
+                              o.query or "a pocket deeper than the concrete: make it a through opening"))
+        if host.bot is not None and host.toc is not None:
+            bots = [host.bot.z(x, y) for x, y in fp.exterior.coords]
+            tops = [host.toc.z(x, y) for x, y in fp.exterior.coords]
+            if not o.notch_bottom and o.sill < max(bots) - 0.0005:
+                out.append(Result("opening", bad, f"{tag} sill is below the underside", max(bots), o.sill, "m", [],
+                                  o.query or "sill under the bottom of the pour (write sill = \"bot\" for a notch)"))
+            if not o.notch_top and o.head > min(tops) + 0.0005:
+                out.append(Result("opening", bad, f"{tag} head is above the top", min(tops), o.head, "m", [],
+                                  o.query or "head over the top of the pour (write head = \"toc\" for a notch)"))
+            if o.min_edge:
+                cover = {"end of face at " + o.face[0]: o.along,
+                         "end of face at " + o.face[1]: o.face_len - o.along - o.width}
+                if not o.notch_bottom:
+                    cover["underside"] = (o.sill - max(bots)) * 1000.0
+                if not o.notch_top:
+                    cover["top"] = (min(tops) - o.head) * 1000.0
+                if o.depth is not None:
+                    cover["back face"] = min(o.thickness) - o.depth
+                for what, have in cover.items():
+                    if have < o.min_edge - 0.5:
+                        out.append(Result("opening", bad, f"{tag} concrete to the {what}", o.min_edge, have, "mm",
+                                          [], o.query or "less concrete around the opening than min_edge"))
+    for o, q in itertools.combinations(lift.openings, 2):
+        if o.pour != q.pour:
+            continue
+        if o.footprint.intersection(q.footprint).area > 1.0 and min(o.head, q.head) - max(o.sill, q.sill) > _Z_EPS:
+            out.append(Result("opening", "ERROR", f"opening {o.name} overlaps opening {q.name}"))
+    for o in lift.openings:
+        fp = o.footprint
+        for e in lift.embeds:
+            if e.x2 is not None:
+                bore = LineString([(e.x, e.y), (e.x2, e.y2)]).buffer(e.dia / 2 or 0.5)
+                if e.cl_z is None or bore.intersection(fp).area <= 1.0:
+                    continue
+                r = e.dia / 2000.0
+                if min(o.head, e.cl_z + r) - max(o.sill, e.cl_z - r) > _Z_EPS:
+                    out.append(Result("opening", "ERROR", f"sleeve {e.name} runs through opening {o.name}", note=(
+                        f"bore EL {e.cl_z - r:.3f} to {e.cl_z + r:.3f}, opening {o.sill:.3f} to {o.head:.3f}")))
+                continue
+            if Point(e.x, e.y).buffer(max(e.dia / 2, 0.5)).intersection(fp).area <= 0.0:
+                continue
+            if e.kind == "sleeve":
+                out.append(Result("opening", "ERROR", f"sleeve {e.name} drops through opening {o.name}",
+                                  note="a vertical sleeve runs the full height of the pour"))
+            else:
+                out.append(Result("opening", "WARN", f"{e.kind} {e.name} is over opening {o.name} in plan", note=(
+                    f"its depth is not in the spec; confirm it stops above the head (EL {o.head:.3f})")))
 
 
 def _radius_mm(lift: Lift, rd) -> tuple[float | None, str]:

@@ -457,7 +457,9 @@ def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station
     holes = []
     for o in mine:
         for s0, s1, _a, _b in _chords(o.footprint, cut, station):
-            holes.append((o.name, _box(s0, o.sill * 1000.0, s1, o.head * 1000.0)))
+            lo = getattr(o, "sill_cut", None) or o.sill
+            hi = getattr(o, "head_cut", None) or o.head
+            holes.append((o.name, _box(s0, lo * 1000.0, s1, hi * 1000.0)))
     if not holes:
         return segments
     # rebuild the slice polygons from the labelled segments: each closed loop of 4+ segments

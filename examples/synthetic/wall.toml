@@ -1,0 +1,234 @@
+# Synthetic wall lift with a window, a beam-seat pocket, a top notch and a sleeve.
+# Made-up coordinates, N 1000 / E 2000. Three views at two scales on one sheet set.
+# python examples/make_wall.py
+# python -m liftdraft check examples/synthetic/wall.toml
+
+name = "synthetic-wall"
+
+[[sheet]]                      # plan, 1:50
+id = "P1"
+file = "wall.pdf"
+page = 1
+scale = "1:50"
+snap = false
+register = [
+  { pdf = [150, 420], at = "WALL.a" },
+  { pdf = [603.543, 420], at = "WALL.b" },
+]
+
+[[sheet]]                      # elevation A-A: a cut along the wall, 100 mm in from the south face, 1:50
+id = "P2"
+file = "wall.pdf"
+page = 2
+section_cut = { p0 = [-500, 100], p1 = [8500, 100], register = [{ pdf = [150, 560], at = [0, 100000] }, { pdf = [660.236, 560], at = [9000, 100000] }, { pdf = [150, 333.228], at = [0, 104000] }] }
+
+[[sheet]]                      # section B-B through the window, 1:20
+id = "P3"
+file = "wall.pdf"
+page = 3
+section_cut = { p0 = [2100, -600], p1 = [2100, 1000], register = [{ pdf = [300, 700], at = [0, 100000] }, { pdf = [526.772, 700], at = [1600, 100000] }, { pdf = [300, 133.071], at = [0, 104000] }] }
+
+[site]
+origin = { at = [0, 0], N = 1000.000, E = 2000.000 }
+bearing_deg = 0
+
+[tolerance]
+dim_mm = 0.5
+elev_mm = 1
+
+[[pour]]
+name = "WALL"
+layer = "WALL"
+color = 4
+code = "WALL"
+outline = [
+  { n = "a", x = 0, y = 0 },
+  { n = "b", x = 8000, y = 0 },
+  { n = "c", x = 8000, y = 400 },
+  { n = "d", x = 0, y = 400 },
+]
+bot = 100.000
+toc = 104.000
+
+[[opening]]                    # window, through
+name = "W1"
+pour = "WALL"
+face = ["a", "b"]              # the south face, measured from its west end
+from = 1500
+width = 1200
+sill = 101.200
+head = 102.400
+min_edge = 300
+
+[[opening]]                    # beam seat: a pocket 200 deep in the south face
+name = "BS1"
+pour = "WALL"
+face = ["a", "b"]
+from = 4800
+width = 600
+sill = 102.800
+height = 500
+depth = 200
+min_edge = 150
+
+[[opening]]                    # notch out of the top
+name = "N1"
+pour = "WALL"
+face = ["a", "b"]
+from = 6800
+width = 600
+sill = 103.600
+head = "toc"
+
+[[embed]]
+name = "S1"
+kind = "sleeve"
+at = [3500, 0]
+at_end = [3500, 400]
+dia = 150
+invert = 100.800
+pour = "WALL"
+
+# ---- plan, page 1
+[[dim]]
+sheet = "P1:D001"
+value = 8000
+a = "WALL.a"
+b = "WALL.b"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D002"
+value = 400
+a = "WALL.a"
+b = "WALL.d"
+axis = "y"
+
+[[dim]]
+sheet = "P1:D003"
+value = 1500
+a = "WALL.a"
+b = "W1.a"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D004"
+value = 1200
+a = "W1.a"
+b = "W1.b"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D005"
+value = 4800
+a = "WALL.a"
+b = "BS1.a"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D006"
+value = 600
+a = "BS1.a"
+b = "BS1.b"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D007"
+value = 200
+a = "BS1.a"
+b = "BS1.d"
+axis = "y"
+
+[[dim]]
+sheet = "P1:D008"
+value = 6800
+a = "WALL.a"
+b = "N1.a"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D009"
+value = 600
+a = "N1.a"
+b = "N1.b"
+axis = "x"
+
+[[dim]]
+sheet = "P1:D010"
+value = 3500
+a = "WALL.a"
+b = "S1"
+axis = "x"
+
+[[given]]
+sheet = "P1:D011"
+embed = "S1"
+attr = "dia"
+value = 150
+
+# ---- elevation A-A, page 2
+[[elev]]
+sheet = "P2:D001"
+at = "WALL.a"
+of = "bot"
+value = 100.000
+
+[[elev]]
+sheet = ["P2:D002", "P3:D004"]
+at = "WALL.a"
+of = "toc"
+value = 104.000
+
+[[elev]]
+sheet = ["P2:D003", "P3:D002"]
+at = "W1.sill"
+value = 101.200
+
+[[elev]]
+sheet = ["P2:D004", "P3:D003"]
+at = "W1.head"
+value = 102.400
+
+[[elev]]
+sheet = "P2:D005"
+at = "BS1.sill"
+value = 102.800
+
+[[elev]]
+sheet = "P2:D006"
+at = "BS1.head"
+value = 103.300
+
+[[elev]]
+sheet = "P2:D007"
+at = "N1.sill"
+value = 103.600
+
+[[elev]]
+sheet = "P2:D008"
+at = "S1"
+of = "invert"
+value = 100.800
+
+# ---- section B-B, page 3
+[[dim]]
+sheet = "P3:D001"
+value = 400
+a = "W1.a"
+b = "W1.d"
+axis = "y"
+
+[[ignore]]
+page = 1
+box = [860, 620, 1210, 785]
+reason = "title block"
+
+[[ignore]]
+page = 2
+box = [860, 620, 1210, 785]
+reason = "title block"
+
+[[ignore]]
+page = 3
+box = [860, 620, 1210, 785]
+reason = "title block"

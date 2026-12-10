@@ -34,6 +34,14 @@ You're done when nothing is red or amber.
   With a bottom elevation the test is 3D: pours that only touch in Z are stacked, and a 0 mm touch inside a
   `group` or `[[contact]]` is monolithic. A non-zero gap in a shared Z range is still an error.
 - **Embeds:** inside the concrete, not in a joint, minimum edge distance, no clashes.
+- **Openings** (windows, doors, blind pockets, notches in a wall face): on their face, inside the wall, sill above
+  the underside and head below the top (unless it's a notch), `min_edge` of concrete all round, no two openings
+  in the same space, and no sleeve running through one. Jambs (`W1.a`, `W1.b`, back `W1.d`, `W1.c`) and
+  `W1.sill` / `W1.head` can be cited like any other point or elevation.
+- **Sections are measured, not just drawn.** Every edge of the drafted cut on a `section_cut` page must sit on a
+  line drawn there (within 0.5 mm on paper by default, dashed lines allowed); sleeves crossing the cut must match a
+  drawn circle. A section that is a different shape is red, even if every number on it is right. Name the
+  section's stroke width or colour and drawn lines missing from the draft are flagged too.
 - **Site ties:** grid coordinates printed on the sheet against the site transform.
 - **Overlay:** the drafted linework is drawn on its own toggleable layer over the source PDF, registered to two grid
   intersections, with a scale check against the title block. Corners that don't land on drawn linework are flagged.
@@ -83,6 +91,14 @@ A skewed abutment (two 135° wings, a 1H:8V stem, plan and section) and a fillet
 python examples/make_abutment.py
 python -m liftdraft check examples/synthetic/abutment.toml
 python examples/make_curved_slab.py
+```
+
+A 4 m wall lift with a window, a beam-seat pocket, a notch and a sleeve: plan 1:50, elevation 1:50 and a section
+through the window at 1:20, each view registered on its own:
+
+```
+python examples/make_wall.py
+python -m liftdraft check examples/synthetic/wall.toml
 python -m liftdraft check examples/synthetic/curved_slab.toml
 ```
 
@@ -113,6 +129,10 @@ name = "..."
                    pages = [1, 2] writes ids P1:D014, P2:D014. page = is the plan page (register and overlay).
                    [[sheet]] is the other form (do not mix it with [sheet]): each entry has file, page, optional id = "S2"
                    a section page may set section_cut = { p0 = [x, y], p1 = [x, y], register = [{ pdf = [x, y], at = [station_mm, elev_mm] }, ...] }
+                   section_cut options: tol_mm (default 0.5 mm on paper), max_gap (paper mm, 3), box = [x0, y0, x1, y1],
+                   width = w | [min, max] and/or color = [r, g, b] (the section's stroke; turns on "drawn but not drafted"),
+                   skip = ["STEM-US"], check = false, query = "..."
+                   Several [[sheet]] entries may name the same page (one per view, own id and register); cite with the id.
 [site]             origin = { at = ["@A", "@1"], N = ..., E = ... }, bearing_deg = (grid bearing of local +y)
                    or workpoints = [{ at = [x, y], N = ..., E = ... }, { at = ..., N = ..., E = ... }]
                    two workpoints set the bearing and check the distance against tolerance.tie_mm
@@ -136,7 +156,12 @@ name = "..."
                    a horizontal sleeve also sets at_end = [x, y] and invert = <m> or cl_z = <m>
 [[dim]]            sheet, value, a, b, axis = x|y|z|aligned   (a/b: "grid:A", "P1.sw", "F1.bot", "F1.sw.toc", "level:FF", "AB-1", or [x, y])
                    page = 2   qualifies a bare id when the sheet has more than one page
-[[elev]]           sheet, value, at, of = toc|bot|top|<level>, pour
+[[opening]]        name, pour, face = ["a", "b"] (the corners at the two ends of one face; `from` is measured from the first),
+                   from (mm), width (mm), sill (m | "bot"), head (m | "toc") or height (mm),
+                   depth (mm; omit = through), min_edge (mm), layer = "LD-OPENING", color = 6, code = "OPN", query
+                   -> points W1.a W1.b (face) W1.d W1.c (back), elevations W1.sill W1.head; DXF: a box on `layer`;
+                   stake: SILL and HEAD at each jamb (both faces when through)
+[[elev]]           sheet, value, at, of = toc|bot|top|invert|<level>, pour     (invert: at = a horizontal sleeve)
 [[grade]]          sheet, pour, axis, value (% , + rising toward +axis), note
 [[given]]          sheet, embed, attr = dia|proj, value
 [[tie]]            sheet = [N id, E id], at, N, E
@@ -164,7 +189,8 @@ A `[levels]` name is also a Z endpoint: `a = "F1.toc"` `b = "level:FF"` `axis = 
 
 - Plan pours may include fillets and a constant H:V batter. A section page can carry `section_cut` so the
   check PDF draws that cut on the section. Horizontal sleeves are a centreline plus a diameter.
-  Not yet: blockouts, or several different bearings on one sheet.
+  Openings are boxes square to their face; a through opening in a battered wall uses the plan thickness.
+  Not yet: several different bearings on one sheet, or openings with sloped sills.
 - Needs a vector PDF (what CAD plots). For a scan, `dims` finds nothing; cite numbers by description instead
   and coverage can't be checked.
 - The overlay check assumes the drawing is to scale; treat its warnings as hints.

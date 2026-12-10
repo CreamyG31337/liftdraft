@@ -70,6 +70,15 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
             N2, E2 = lift.site.to_site(e.x2, e.y2)
             rows.append((n, N2, E2, z, f"{e.name}-END {label}" + (f" D{e.dia:g}" if e.dia else "")))
             n += 1
+    for o in lift.openings:
+        faces = ("ab", "dc") if o.depth is None else ("ab",)  # a pocket's back corners can't be set out
+        for face in faces:
+            for k in face:
+                x, y = o.corners[k]
+                N, E = lift.site.to_site(x, y)
+                rows.append((n, N, E, o.sill, f"{o.name}.{k} {o.code}-SILL"))
+                rows.append((n + 1, N, E, o.head, f"{o.name}.{k} {o.code}-HEAD"))
+                n += 2
     for a in lift.aprons:
         if not a.stake:
             continue
@@ -198,6 +207,8 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             _aci_layer(doc, lname, color)
     for a in lift.aprons:
         _aci_layer(doc, a.layer, 4 if a.color is None else a.color)
+    for o in lift.openings:
+        _aci_layer(doc, o.layer, o.color)
 
     def EN(x, y):
         N, E = lift.site.to_site(x, y)
@@ -274,6 +285,19 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             ents = [msp.add_point((E_, N_, z), dxfattribs={"layer": layer})]
         for ent in ents:
             trimble_name(ent, e.name)
+    for o in lift.openings:  # a box: the opening as it stands in each face, joined through the wall
+        def ring(k1, k2, _o=o):
+            (x1, y1), (x2, y2) = _o.corners[k1], _o.corners[k2]
+            return [(*EN(x1, y1), _o.sill), (*EN(x2, y2), _o.sill), (*EN(x2, y2), _o.head), (*EN(x1, y1), _o.head)]
+        attrs = {"layer": o.layer, **bylayer}
+        trimble_name(msp.add_polyline3d(ring("a", "b"), close=True, dxfattribs=attrs), f"{o.name} OPENING FACE")
+        trimble_name(msp.add_polyline3d(ring("d", "c"), close=True, dxfattribs=attrs),
+                     f"{o.name} OPENING {'BACK' if o.depth is None else 'POCKET BACK'}")
+        for k1, k2 in (("a", "d"), ("b", "c")):
+            (x1, y1), (x2, y2) = o.corners[k1], o.corners[k2]
+            for z in (o.sill, o.head):
+                trimble_name(msp.add_line((*EN(x1, y1), z), (*EN(x2, y2), z), dxfattribs=attrs),
+                             f"{o.name} OPENING {k1.upper()}{k2.upper()}")
     _write_grids(msp, lift, EN, zmin)
     doc.saveas(path)
     return path
@@ -502,7 +526,10 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         for p in tops:  # battered top outline, dashed
             pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in p.to_vertices]
             shape.draw_polyline(pts + [pts[0]])
-        if tops:
+        for o in lift.openings:  # footprint in plan, dashed like the battered top
+            pts = [pymupdf.Point(*reg.to_pdf(*o.corners[k])) for k in "abcd"]
+            shape.draw_polyline(pts + [pts[0]])
+        if tops or lift.openings:
             shape.finish(color=OVERLAY, width=0.4, dashes="[2 1.5] 0", oc=ocg)
         shape.commit()
     if ocg is not None:

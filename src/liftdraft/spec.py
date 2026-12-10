@@ -110,6 +110,45 @@ class Embed:
 
 
 @dataclass
+class Opening:
+    """A window, door, notch or blind pocket in one face of a host pour.
+
+    Plan: the face runs from host corner `face[0]` to `face[1]`. The near jamb is `along` mm from
+    face[0], the far jamb `width` mm further. `a`, `b` are the jambs on that face; `d`, `c` the
+    same jambs on the back (through the wall) or `depth` mm in (a blind pocket). Elevations are
+    metres: `sill` and `head`, either of which can be the host's bot/toc (a notch).
+    """
+
+    name: str
+    pour: str
+    face: tuple[str, str]
+    along: float
+    width: float
+    depth: float | None  # None = through
+    sill_spec: object
+    head_spec: object
+    height: float | None = None  # mm, instead of head
+    min_edge: float = 0.0
+    layer: str = "LD-OPENING"
+    color: int = 6
+    code: str = ""
+    query: str = ""
+    corners: dict[str, tuple[float, float]] = field(default_factory=dict)  # a, b, c, d
+    face_len: float = 0.0
+    thickness: tuple[float, float] = (0.0, 0.0)  # host thickness behind a and b, mm
+    sill: float = 0.0
+    head: float = 0.0
+    sill_cut: float = 0.0  # what the section subtracts (past the concrete for a notch)
+    head_cut: float = 0.0
+    notch_top: bool = False
+    notch_bottom: bool = False
+
+    @property
+    def footprint(self) -> Polygon:
+        return Polygon([self.corners[k] for k in "abcd"])
+
+
+@dataclass
 class Joint:
     a: str
     b: str
@@ -324,6 +363,7 @@ class Lift:
     angles: list[AngleCheck] = field(default_factory=list)
     radii: list[RadiusCheck] = field(default_factory=list)
     batters: list[BatterCheck] = field(default_factory=list)
+    openings: list[Opening] = field(default_factory=list)
 
     def pour(self, name: str) -> Pour:
         for p in self.pours:
@@ -335,6 +375,12 @@ class Lift:
         for e in self.embeds:
             if e.name == name:
                 return e
+        return None
+
+    def opening(self, name: str) -> Opening | None:
+        for o in self.openings:
+            if o.name == name:
+                return o
         return None
 
 
@@ -654,6 +700,8 @@ def load(path: str | Path) -> Lift:
         else:
             embeds.append(Embed(name, x=x, y=y, **kw))
 
+    openings = [_parse_opening(ctx, pours, o, i) for i, o in enumerate(raw.get("opening", []))]
+
     sheet_kind, sheet_entries = _sheet_entries(raw)
     sheet_units = _sheet_units_of(sheet_kind, sheet_entries)
     sheet_specs = _sheet_specs(sheet_kind, sheet_entries)
@@ -707,6 +755,7 @@ def load(path: str | Path) -> Lift:
         grid_labels=bool(raw.get("output", {}).get("grid_labels", False)),
         tie_tol_mm=tol_tie,
         contacts=[],
+        openings=openings,
         levels={str(k): float(v) for k, v in raw.get("levels", {}).items()},
     )
     for name in lift.levels:
@@ -721,7 +770,7 @@ def load(path: str | Path) -> Lift:
         if missing:
             raise SpecError(f"contact #{i + 1}: unknown pours {', '.join(missing)}")
         lift.contacts.append(set(names))
-    names = [p.name for p in pours] + [e.name for e in embeds]
+    names = [p.name for p in pours] + [e.name for e in embeds] + [o.name for o in openings]
     dup = {n for n in names if names.count(n) > 1}
     if dup:
         raise SpecError(f"duplicate names: {', '.join(sorted(dup))}")
@@ -784,6 +833,15 @@ def load(path: str | Path) -> Lift:
                     else:
                         x = y = None
                     return Ref(t, x, y, pour=pn, surface=parts[-1], vertex=vn)
+            if "." in t and lift.opening(t.split(".", 1)[0]):
+                on, part = t.split(".", 1)
+                o = lift.opening(on)
+                if part in ("sill", "head"):
+                    return Ref(t, None, None, pour=on, surface="opening", vertex=part)
+                if part in o.corners:
+                    x, y = o.corners[part]
+                    return Ref(t, x, y)
+                raise SpecError(f"{where}: opening {on} has a, b, c, d, sill and head, not {part!r}")
             em = lift.embed(t)
             if em:
                 return Ref(t, em.x, em.y)
@@ -833,7 +891,7 @@ def load(path: str | Path) -> Lift:
         if of in lift.levels:
             at = ref(e["at"], where) if "at" in e else None
             em_name = None
-        elif of in ("toc", "bot", "top"):
+        elif of in ("toc", "bot", "top", "invert"):
             if "at" not in e:
                 raise SpecError(f"{where}: at is required")
             at = ref(e["at"], where)
@@ -841,7 +899,7 @@ def load(path: str | Path) -> Lift:
             em_name = em.name if em else None
         else:
             known = ", ".join(sorted(lift.levels)) or "none"
-            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, or a [levels] name ({known})")
+            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, or a [levels] name ({known})")
         lift.elevs.append(
             ElevCheck(
                 float(e["value"]), at, e.get("pour"), of, qualify_ids(e, pages, where),
@@ -944,9 +1002,120 @@ def load(path: str | Path) -> Lift:
     _apply_sheet(lift, path, sheet_specs, sheet_units, ref)
     _build_planes(lift)
     _apply_batters(lift)
+    _build_openings(lift)
     _build_aprons(lift)
     _validate_layers(lift)
     return lift
+
+
+_OPENING_KEYS = {"name", "pour", "face", "from", "width", "depth", "sill", "head", "height", "min_edge", "layer",
+                 "color", "code", "query", "note"}
+
+
+def _parse_opening(ctx, pours: list[Pour], raw: dict, i: int) -> Opening:
+    name = str(raw.get("name") or f"OPN{i + 1}")
+    where = f"opening {name}"
+    extra = set(raw) - _OPENING_KEYS
+    if extra:
+        raise SpecError(f"{where}: unknown key(s) {', '.join(sorted(extra))}")
+    for k in ("pour", "face", "from", "width", "sill"):
+        if k not in raw:
+            raise SpecError(f"{where}: needs {k}")
+    if "head" not in raw and "height" not in raw:
+        raise SpecError(f"{where}: needs head (m, or \"toc\") or height (mm)")
+    host = next((p for p in pours if p.name == raw["pour"]), None)
+    if host is None:
+        raise SpecError(f"{where}: no pour named {raw['pour']!r}")
+    face = raw["face"]
+    if not isinstance(face, (list, tuple)) or len(face) != 2:
+        raise SpecError(f"{where}: face = [\"a\", \"b\"], two corners of {host.name}")
+    try:
+        A, B = host.vertex(str(face[0])), host.vertex(str(face[1]))
+    except SpecError as err:
+        raise SpecError(f"{where}: {err}") from None
+    L = math.hypot(B[0] - A[0], B[1] - A[1])
+    if L < 1.0:
+        raise SpecError(f"{where}: face {face[0]}-{face[1]} has no length")
+    poly = host.polygon
+    ux, uy = (B[0] - A[0]) / L, (B[1] - A[1]) / L
+    mid = ((A[0] + B[0]) / 2, (A[1] + B[1]) / 2)
+    if poly.boundary.distance(Point(mid)) > 0.5:
+        raise SpecError(f"{where}: {face[0]}-{face[1]} is not a face of {host.name} (its midpoint is inside or off it)")
+    nx, ny = -uy, ux
+    if not poly.contains(Point(mid[0] + nx, mid[1] + ny)):
+        nx, ny = uy, -ux
+        if not poly.contains(Point(mid[0] + nx, mid[1] + ny)):
+            raise SpecError(f"{where}: can't tell which side of {face[0]}-{face[1]} the concrete is on")
+    along = ctx.ev(raw["from"], f"{where} from")
+    width = ctx.ev(raw["width"], f"{where} width")
+    if width <= 0:
+        raise SpecError(f"{where}: width must be positive")
+    a = (A[0] + ux * along, A[1] + uy * along)
+    b = (a[0] + ux * width, a[1] + uy * width)
+    depth_raw = raw.get("depth", "through")
+    depth = None if depth_raw == "through" else ctx.ev(depth_raw, f"{where} depth")
+    ta, tb = _depth_into(poly, a, (nx, ny)), _depth_into(poly, b, (nx, ny))
+    da = depth if depth is not None else ta
+    db = depth if depth is not None else tb
+    corners = {"a": a, "b": b, "c": (b[0] + nx * db, b[1] + ny * db), "d": (a[0] + nx * da, a[1] + ny * da)}
+    return Opening(
+        name, host.name, (str(face[0]), str(face[1])), along, width, depth,
+        raw["sill"], raw.get("head"),
+        height=ctx.ev(raw["height"], f"{where} height") if "height" in raw else None,
+        min_edge=ctx.ev(raw.get("min_edge", 0), f"{where} min_edge"),
+        layer=str(raw.get("layer") or "LD-OPENING"),
+        color=_aci(raw["color"], f"{where} color") if "color" in raw else 6,
+        code=str(raw.get("code") or "OPN"),
+        query=str(raw.get("query") or ""),
+        corners=corners, face_len=L, thickness=(ta, tb),
+    )
+
+
+def _depth_into(poly: Polygon, pt: tuple[float, float], n: tuple[float, float]) -> float:
+    """How far the concrete goes from a face point straight in (mm): where the inward ray leaves the pour."""
+    from shapely.geometry import LineString
+    ray = LineString([(pt[0] + n[0] * 0.5, pt[1] + n[1] * 0.5), (pt[0] + n[0] * 1e7, pt[1] + n[1] * 1e7)])
+    hit = ray.intersection(poly.boundary)
+    pts = [hit] if hit.geom_type == "Point" else [g for g in getattr(hit, "geoms", []) if g.geom_type == "Point"]
+    ds = [math.hypot(q.x - pt[0], q.y - pt[1]) for q in pts]
+    ds = [d for d in ds if d > 0.5]
+    return min(ds) if ds else 0.0
+
+
+def _build_openings(lift: Lift) -> None:
+    """Sill and head elevations once the host's planes exist. bot / toc make a notch."""
+    for o in lift.openings:
+        host = lift.pour(o.pour)
+        cx = (o.corners["a"][0] + o.corners["b"][0]) / 2
+        cy = (o.corners["a"][1] + o.corners["b"][1]) / 2
+        pts = [o.corners[k] for k in "abcd"]
+        if o.sill_spec == "bot":
+            if host.bot is None:
+                raise SpecError(f"opening {o.name}: sill = \"bot\" but pour {host.name} has no bottom")
+            o.sill, o.notch_bottom = host.bot.z(cx, cy), True
+            o.sill_cut = min(host.bot.z(x, y) for x, y in pts) - 0.01
+        else:
+            try:
+                o.sill = float(o.sill_spec)
+            except (TypeError, ValueError):
+                raise SpecError(f"opening {o.name}: sill must be an elevation in metres or \"bot\"") from None
+            o.sill_cut = o.sill
+        if o.head_spec == "toc":
+            if host.toc is None:
+                raise SpecError(f"opening {o.name}: head = \"toc\" but pour {host.name} has no top")
+            o.head, o.notch_top = host.toc.z(cx, cy), True
+            o.head_cut = max(host.toc.z(x, y) for x, y in pts) + 0.01
+        elif o.head_spec is not None:
+            try:
+                o.head = float(o.head_spec)
+            except (TypeError, ValueError):
+                raise SpecError(f"opening {o.name}: head must be an elevation in metres or \"toc\"") from None
+            o.head_cut = o.head
+        else:
+            o.head = o.sill + o.height / 1000.0
+            o.head_cut = o.head
+        if o.head <= o.sill:
+            raise SpecError(f"opening {o.name}: head {o.head:.3f} is not above sill {o.sill:.3f}")
 
 
 def _batter_hv(value) -> float:
@@ -1152,6 +1321,9 @@ def surface_z(lift: Lift, r: Ref) -> float:
         if r.z is None:
             raise SpecError(f"{r.label} has no elevation")
         return r.z
+    if r.surface == "opening":
+        o = lift.opening(r.pour)
+        return o.sill if r.vertex == "sill" else o.head
     if not r.surface or not r.pour:
         raise SpecError(f"{r.label} is not an elevation (use F1.bot, F1.toc, F1.sw.bot, or level:FF)")
     p = lift.pour(r.pour)
