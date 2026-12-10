@@ -107,6 +107,29 @@ def stake_points(lift: Lift) -> list[tuple[int, float, float, float | None, str]
                 n += 1
             rows.append((n, N, E, r.floor.z(x, y), f"{r.name}.{vn} {r.code}-INV"))
             n += 1
+        from .spec import slab_top
+        for ang in r.angles:  # top of the angle (flush with the slab) along its back, seat at the nose ends
+            (x0, y0), (x1, y1) = ang.outer
+            L = ang.length
+            marks = [(f"{ang.name}.s", 0.0)]
+            if r.angle_stake_every:
+                k = 1
+                while k * r.angle_stake_every < L - 1.0:
+                    marks.append((f"{ang.name}+{k * r.angle_stake_every:.0f}", k * r.angle_stake_every))
+                    k += 1
+            marks.append((f"{ang.name}.e", L))
+            for label, ch in marks:
+                t = ch / L if L else 0.0
+                x, y = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
+                N, E = lift.site.to_site(x, y)
+                rows.append((n, N, E, slab_top(lift, r, x, y), f"{label} {r.angle_code}-TOP"))
+                n += 1
+            for label, (x, y) in ((f"{ang.name}.ns", ang.nose[0]), (f"{ang.name}.ne", ang.nose[1])):
+                N, E = lift.site.to_site(x, y)
+                top = slab_top(lift, r, x, y)
+                rows.append((n, N, E, None if top is None else top - r.rebate_depth / 1000.0,
+                             f"{label} {r.angle_code}-SEAT"))
+                n += 1
     for a in lift.aprons:
         if not a.stake:
             continue
@@ -245,6 +268,8 @@ def write_dxf(lift: Lift, path: Path) -> Path:
         _aci_layer(doc, o.layer, o.color)
     for r in lift.recesses:
         _aci_layer(doc, r.layer, r.color)
+        if r.angles:
+            _aci_layer(doc, "LD-EDGE-ANGLE", 1)
 
     def EN(x, y):
         N, E = lift.site.to_site(x, y)
@@ -353,6 +378,15 @@ def write_dxf(lift: Lift, path: Path) -> Path:
             for (vn, x, y), b in zip(r.vertices, floor):
                 a = (*EN(x, y), recess_top(lift, r, x, y))
                 trimble_name(msp.add_line(a, b, dxfattribs=attrs), f"{r.name}.{vn} {r.code} VERT")
+        from .spec import bent_line, slab_top
+        dz = r.rebate_depth / 1000.0
+        aattrs = {"layer": "LD-EDGE-ANGLE", **bylayer}
+        for ang in r.angles:  # three lines per angle: top (flush), heel (back, at the seat), nose
+            for what, line, drop in (("TOP", ang.outer, 0.0), ("HEEL", ang.outer, dz), ("NOSE", ang.nose, dz)):
+                pts = [(*EN(x, y), z - drop) for x, y in bent_line(lift, r, *line)
+                       if (z := slab_top(lift, r, x, y)) is not None]
+                if len(pts) >= 2:
+                    trimble_name(msp.add_polyline3d(pts, dxfattribs=aattrs), f"{ang.name} {r.angle_code} {what}")
     _write_grids(msp, lift, EN, zmin)
     doc.saveas(path)
     return path
@@ -593,6 +627,8 @@ def write_check_pdf(lift: Lift, results: list[Result], nums: list[sh.SheetNumber
         for r in lift.recesses:
             pts = [pymupdf.Point(*reg.to_pdf(x, y)) for _, x, y in r.vertices]
             shape.draw_polyline(pts + [pts[0]])
+            for ang in r.angles:
+                shape.draw_line(pymupdf.Point(*reg.to_pdf(*ang.outer[0])), pymupdf.Point(*reg.to_pdf(*ang.outer[1])))
         if tops or lift.openings or lift.recesses:
             shape.finish(color=OVERLAY, width=0.4, dashes="[2 1.5] 0", oc=ocg)
         shape.commit()

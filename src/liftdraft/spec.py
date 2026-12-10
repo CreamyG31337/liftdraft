@@ -208,6 +208,32 @@ class Opening:
 
 
 @dataclass
+class EdgeAngle:
+    """An L angle cast into a trench's rebate: the grate seat.
+
+    Plan: `outer` is the back of the vertical leg (the rebate's outer face, where the angle's top
+    sits flush with the slab), `nose` is the inner edge of the horizontal leg (the channel edge).
+    Elevations follow the slab top: top = TOC, seat = TOC - rebate depth.
+    """
+
+    name: str  # T1.A1
+    edge: tuple[str, str]  # the channel corners it runs along
+    outer: tuple[tuple[float, float], tuple[float, float]]
+    nose: tuple[tuple[float, float], tuple[float, float]]
+    tol: Tol | None = None
+
+    @property
+    def axis_deg(self) -> float:
+        (x0, y0), (x1, y1) = self.outer
+        return math.degrees(math.atan2(y1 - y0, x1 - x0))
+
+    @property
+    def length(self) -> float:
+        (x0, y0), (x1, y1) = self.outer
+        return math.hypot(x1 - x0, y1 - y0)
+
+
+@dataclass
 class Recess:
     """A trench, sump or pocket cut down into the top of a pour, with its own (sloping) floor."""
 
@@ -223,10 +249,35 @@ class Recess:
     query: str = ""
     tolerance: object = None
     tol: Tol | None = None
+    rebate_width: float = 0.0  # mm: the grate ledge, outward from the channel edge
+    rebate_depth: float = 0.0  # mm below the slab top
+    rebate_edges: list[tuple[str, str]] = field(default_factory=list)
+    rebate_strips: list[Polygon] = field(default_factory=list)
+    angle_raw: object = None
+    angles: list[EdgeAngle] = field(default_factory=list)
+    angle_stake_every: float | None = None
+    angle_code: str = "ANGLE"
 
     @property
     def polygon(self) -> Polygon:
         return Polygon([(x, y) for _, x, y in self.vertices])
+
+    @property
+    def rebate(self) -> Polygon | None:
+        """The grate ledge in plan (outside the channel), or None."""
+        if not self.rebate_strips:
+            return None
+        return unary_union(self.rebate_strips).difference(self.polygon)
+
+    @property
+    def footprint(self) -> Polygon:
+        """Channel plus rebate: everything cut out of the slab top."""
+        return self.polygon if not self.rebate_strips else unary_union([self.polygon, *self.rebate_strips])
+
+    def on_rebated_edge(self, x: float, y: float, tol: float = 0.5) -> bool:
+        from shapely.geometry import LineString
+        c = self.corners
+        return any(LineString([c[a], c[b]]).distance(Point(x, y)) <= tol for a, b in self.rebate_edges)
 
     @property
     def corners(self) -> dict[str, tuple[float, float]]:
@@ -277,14 +328,40 @@ def recess_ring(lift: "Lift", r: Recess) -> list[tuple[float, float]]:
     return out
 
 
-def recess_top(lift: "Lift", r: Recess, x: float, y: float) -> float | None:
-    """TOC at a plan point of the recess, from whichever of its pours is there."""
+def recess_top(lift: "Lift", r: Recess, x: float, y: float, seat: bool = True) -> float | None:
+    """Where the channel's wall stops at a plan point: the slab top, or the grate seat on a rebated edge."""
+    z = slab_top(lift, r, x, y)
+    if z is not None and seat and r.rebate_depth and r.on_rebated_edge(x, y):
+        z -= r.rebate_depth / 1000.0
+    return z
+
+
+def slab_top(lift: "Lift", r: Recess, x: float, y: float) -> float | None:
+    """TOC at a plan point, from whichever of the recess's pours is there."""
     pt = Point(x, y)
     for pn in r.pours:
         p = lift.pour(pn)
         if p.toc is not None and p.polygon.buffer(0.5).contains(pt):
             return p.toc.z(x, y)
     return None
+
+
+def bent_line(lift: "Lift", r: Recess, a: tuple[float, float], b: tuple[float, float]) -> list[tuple[float, float]]:
+    """a -> b with a point added wherever it crosses from one of the recess's pours into another."""
+    from shapely.geometry import LineString
+    out = [a]
+    if len(r.pours) > 1:
+        edge = LineString([a, b])
+        hits = []
+        for pn in r.pours:
+            inter = edge.intersection(lift.pour(pn).polygon.boundary)
+            for g in getattr(inter, "geoms", [inter]):
+                if g.geom_type == "Point":
+                    d = edge.project(g)
+                    if 0.5 < d < edge.length - 0.5:
+                        hits.append((d, (g.x, g.y)))
+        out += [q for _d, q in sorted(set(hits))]
+    return out + [b]
 
 
 @dataclass
@@ -1033,6 +1110,14 @@ def load(path: str | Path) -> Lift:
             if "." in t and lift.recess(t.split(".", 1)[0]):
                 rn, part = t.split(".", 1)
                 rc = lift.recess(rn)
+                ang = next((g for g in rc.angles if part.startswith(g.name.split(".", 1)[1] + ".")), None)
+                if ang is not None:
+                    end = part.split(".", 1)[1]
+                    pts = {"s": ang.outer[0], "e": ang.outer[1], "ns": ang.nose[0], "ne": ang.nose[1]}
+                    if end not in pts:
+                        raise SpecError(f"{where}: angle {ang.name} has .s .e (outer top) and .ns .ne (nose), "
+                                        f"not {end!r}")
+                    return Ref(t, *pts[end])
                 floor = part.endswith(".floor")
                 vn = part[:-len(".floor")] if floor else part
                 if vn not in rc.corners:
@@ -1097,7 +1182,7 @@ def load(path: str | Path) -> Lift:
         if of in lift.levels:
             at = ref(e["at"], where) if "at" in e else None
             em_name = None
-        elif of in ("toc", "bot", "top", "invert", "invert_end", "floor"):
+        elif of in ("toc", "bot", "top", "invert", "invert_end", "floor", "seat"):
             if "at" not in e:
                 raise SpecError(f"{where}: at is required")
             at = ref(e["at"], where)
@@ -1105,7 +1190,7 @@ def load(path: str | Path) -> Lift:
             em_name = em.name if em else None
         else:
             known = ", ".join(sorted(lift.levels)) or "none"
-            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, invert_end, floor, "
+            raise SpecError(f"{where}: of = {of!r} is not toc, bot, top, invert, invert_end, floor, seat, "
                             f"or a [levels] name ({known})")
         lift.elevs.append(
             ElevCheck(
@@ -1130,7 +1215,9 @@ def load(path: str | Path) -> Lift:
 
     for g in raw.get("given", []):
         gu, gscale = _unit_scale(g.get("unit", "mm"), "given unit")
-        lift.givens.append(GivenCheck(g["embed"], g["attr"], ctx.ev(g["value"], "given value") * gscale,
+        if "embed" not in g and "recess" not in g:
+            raise SpecError("given: name the embed (embed = ...) or the recess (recess = ...)")
+        lift.givens.append(GivenCheck(g.get("embed") or g["recess"], g["attr"], ctx.ev(g["value"], "given value") * gscale,
                                       qualify_ids(g, pages, "given"), g.get("query", ""), unit=gu))
 
     for i, ang in enumerate(raw.get("angle", [])):
@@ -1261,7 +1348,8 @@ def _pattern(ctx, pours: list[Pour], pat: dict, x: float, y: float, name: str) -
     return out
 
 
-_RECESS_KEYS = {"name", "pour", "outline", "floor", "min_cover", "layer", "color", "code", "query", "note", "tolerance"}
+_RECESS_KEYS = {"name", "pour", "outline", "floor", "min_cover", "layer", "color", "code", "query", "note", "tolerance",
+                "rebate", "edge_angle"}
 
 
 def _parse_recess(ctx, pours: list[Pour], raw: dict, i: int) -> Recess:
@@ -1284,12 +1372,104 @@ def _parse_recess(ctx, pours: list[Pour], raw: dict, i: int) -> Recess:
         verts.append((str(vn), x, y))
     if len(verts) < 3:
         raise SpecError(f"{where}: outline needs at least 3 corners")
-    return Recess(name, host_names, verts, raw["floor"],
-                  min_cover=ctx.ev(raw.get("min_cover", 0), f"{where} min_cover"),
-                  layer=str(raw.get("layer") or "LD-RECESS"),
-                  color=_aci(raw["color"], f"{where} color") if "color" in raw else 5,
-                  code=str(raw.get("code") or "RCS"), query=str(raw.get("query") or ""),
-                  tolerance=raw.get("tolerance"))
+    r = Recess(name, host_names, verts, raw["floor"],
+               min_cover=ctx.ev(raw.get("min_cover", 0), f"{where} min_cover"),
+               layer=str(raw.get("layer") or "LD-RECESS"),
+               color=_aci(raw["color"], f"{where} color") if "color" in raw else 5,
+               code=str(raw.get("code") or "RCS"), query=str(raw.get("query") or ""),
+               tolerance=raw.get("tolerance"))
+    reb = raw.get("rebate")
+    if reb is not None:
+        if not isinstance(reb, dict) or "width" not in reb or "depth" not in reb:
+            raise SpecError(f"{where}: rebate = {{ width = mm, depth = mm, edges = [\"a-b\", ...] }}")
+        extra = set(reb) - {"width", "depth", "edges"}
+        if extra:
+            raise SpecError(f"{where}: rebate has unknown key(s) {', '.join(sorted(extra))}")
+        r.rebate_width = ctx.ev(reb["width"], f"{where} rebate width")
+        r.rebate_depth = ctx.ev(reb["depth"], f"{where} rebate depth")
+        if r.rebate_width <= 0 or r.rebate_depth <= 0:
+            raise SpecError(f"{where}: rebate width and depth must be positive")
+        names = [n for n, _x, _y in verts]
+        ring = list(zip(names, names[1:] + names[:1]))
+        if "edges" in reb:
+            want = []
+            for e in reb["edges"]:
+                a, _, b = str(e).partition("-")
+                if (a, b) in ring:
+                    want.append((a, b))
+                elif (b, a) in ring:
+                    want.append((b, a))
+                else:
+                    raise SpecError(f"{where}: rebate edge {e!r} is not a side of the outline "
+                                    f"({', '.join(f'{p}-{q}' for p, q in ring)})")
+            r.rebate_edges = want
+        else:
+            r.rebate_edges = ring
+    ang = raw.get("edge_angle")
+    if ang is not None:
+        if reb is None:
+            raise SpecError(f"{where}: edge_angle sits in the rebate; give rebate too")
+        if ang is not True and not isinstance(ang, dict):
+            raise SpecError(f"{where}: edge_angle = true or {{ tolerance, stake_every, code }}")
+        a = ang if isinstance(ang, dict) else {}
+        extra = set(a) - {"tolerance", "stake_every", "code"}
+        if extra:
+            raise SpecError(f"{where}: edge_angle has unknown key(s) {', '.join(sorted(extra))}")
+        r.angle_raw = a.get("tolerance")
+        r.angle_stake_every = ctx.ev(a["stake_every"], f"{where} edge_angle stake_every") if "stake_every" in a else None
+        r.angle_code = str(a.get("code") or "ANGLE")
+        r.angles = [EdgeAngle(f"{name}.A{k}", e, ((0, 0), (0, 0)), ((0, 0), (0, 0)))
+                    for k, e in enumerate(r.rebate_edges, start=1)]
+    _build_rebate(r)  # plan geometry only, so dimensions can cite the angles
+    return r
+
+
+def _build_rebate(r: Recess) -> None:
+    """The grate ledge and its angles.
+
+    Each rebated channel edge gets a strip `width` wide on the outside. Where two rebated edges meet,
+    their outer faces run on to the point where they cross (a mitre), and the corner between is filled.
+    Each angle's nose is the channel edge; its outer face is that offset line, mitre to mitre.
+    """
+    if not r.rebate_edges or not r.polygon.is_valid:
+        return
+    poly, w, c = r.polygon, r.rebate_width, r.corners
+    off = {}  # edge -> (outer start, outer end, outward normal)
+    for a, b in r.rebate_edges:
+        (x0, y0), (x1, y1) = c[a], c[b]
+        L = math.hypot(x1 - x0, y1 - y0)
+        nx, ny = (y1 - y0) / L, -(x1 - x0) / L
+        if poly.contains(Point((x0 + x1) / 2 + nx, (y0 + y1) / 2 + ny)):
+            nx, ny = -nx, -ny
+        off[(a, b)] = [(x0 + nx * w, y0 + ny * w), (x1 + nx * w, y1 + ny * w), (nx, ny)]
+        r.rebate_strips.append(Polygon([(x0, y0), (x1, y1), off[(a, b)][1], off[(a, b)][0]]))
+    ends = {a: (a, b) for a, b in r.rebate_edges}  # edge starting at a corner
+    for (a, b), (o0, o1, _n) in list(off.items()):
+        nxt = ends.get(b)
+        if nxt is None:
+            continue
+        p0, p1, _n2 = off[nxt]
+        m = _cross(o0, o1, p0, p1)
+        if m is None:  # straight on: nothing to mitre
+            continue
+        r.rebate_strips.append(Polygon([c[b], o1, m, p0]).buffer(0))
+        off[(a, b)][1] = m
+        off[nxt][0] = m
+    for ang in r.angles:
+        o0, o1, _n = off[ang.edge]
+        ang.outer = (tuple(o0), tuple(o1))
+        ang.nose = (c[ang.edge[0]], c[ang.edge[1]])
+
+
+def _cross(a0, a1, b0, b1):
+    """Where the infinite lines a0-a1 and b0-b1 cross, or None if parallel."""
+    dax, day = a1[0] - a0[0], a1[1] - a0[1]
+    dbx, dby = b1[0] - b0[0], b1[1] - b0[1]
+    den = dax * dby - day * dbx
+    if abs(den) < 1e-9:
+        return None
+    t = ((b0[0] - a0[0]) * dby - (b0[1] - a0[1]) * dbx) / den
+    return (a0[0] + t * dax, a0[1] + t * day)
 
 
 def _build_recesses(lift: Lift) -> None:
@@ -1479,6 +1659,20 @@ def _resolve_tolerances(lift: Lift, tol_raw: dict, ref) -> None:
         if (obj.tol.along is not None or obj.tol.across is not None) and obj.tol.axis_deg is None:
             raise SpecError(f"{where}: along/across need an axis (degrees or two points; a rail or pipe "
                             "uses its own line)")
+    for r in lift.recesses:
+        for ang in r.angles:
+            raw = r.angle_raw
+            if raw is None:
+                continue
+            where = f"recess {r.name} edge_angle tolerance"
+            if isinstance(raw, str):
+                if raw not in lift.tol_classes:
+                    raise SpecError(f"{where}: no class {raw!r}")
+                ang.tol = Tol(**{**lift.tol_classes[raw].__dict__})
+            else:
+                ang.tol = _make_tol(raw, "", where, ref)
+            if ang.tol.axis_deg is None:
+                ang.tol.axis_deg = ang.axis_deg  # each angle along its own edge
     d = lift.tol_default
     if d is not None and (d.along is not None or d.across is not None) and d.axis_deg is None:
         raise SpecError("[tolerance.setout]: along/across need an axis")

@@ -358,7 +358,7 @@ def cut_section(pours_or_solids, p0: Pt, p1: Pt, embeds: list[HorizontalEmbed] |
         elif isinstance(item, Pour) or (hasattr(item, "polygon") and hasattr(item, "name")):
             segs = _slice_pour(item, a, b, station)
             if openings:
-                segs = _subtract_openings(segs, openings, item.name, a, b, station)
+                segs = _subtract_openings(segs, openings, item, a, b, station)
             segments.extend(segs)
             owners.extend([item.name] * len(segs))
     circles = []
@@ -464,7 +464,7 @@ def _slice_battered_pour(pour, cut: LineString, station) -> list[tuple[float, fl
     return out
 
 
-def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station):
+def _subtract_openings(segments, openings, pour, a: Pt, b: Pt, station):
     """Take openings out of one pour's slice. Segments stay labelled where they survive.
 
     Works in (station mm, elevation mm). Edges made by an opening are labelled `<opening>-OPENING`.
@@ -472,6 +472,7 @@ def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station
     from shapely.geometry import box as _box
     from shapely.ops import unary_union
 
+    pour_name = pour.name
     mine = [o for o in openings if pour_name in (getattr(o, "pours", None) or [o.pour])]
     if not mine or not segments:
         return segments
@@ -483,6 +484,13 @@ def _subtract_openings(segments, openings, pour_name: str, a: Pt, b: Pt, station
                 z0, z1 = o.floor.z(*pa) * 1000.0, o.floor.z(*pb) * 1000.0
                 top = max(z0, z1) + 1.0e5
                 holes.append((f"{o.name}-RECESS", Polygon([(s0, z0), (s1, z1), (s1, top), (s0, top)])))
+            ledge = o.rebate if getattr(o, "rebate_strips", None) else None
+            if ledge is not None and getattr(pour, "toc", None) is not None:  # the grate seat, depth below the top
+                for s0, s1, pa, pb in _chords(ledge, cut, station):
+                    z0 = (pour.toc.z(*pa) * 1000.0) - o.rebate_depth
+                    z1 = (pour.toc.z(*pb) * 1000.0) - o.rebate_depth
+                    top = max(z0, z1) + 1.0e5
+                    holes.append((f"{o.name}-REBATE", Polygon([(s0, z0), (s1, z1), (s1, top), (s0, top)])))
             continue
         for s0, s1, _a, _b in _chords(o.footprint, cut, station):
             lo = getattr(o, "sill_cut", None) or o.sill

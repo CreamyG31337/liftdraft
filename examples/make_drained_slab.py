@@ -7,7 +7,8 @@ the numbers below (the engineer's), not from the spec.
   trench side (-y) and 0.5 % toward the valley at x = 3000, where the top is 100.000 at y = 0.
   Underside 99.600.
 - T1: a trench 300 wide, x 300..5700, y 200..500, cut into both falls. Its floor falls 0.5 %
-  toward x = 300: 99.850 at the east end.
+  toward x = 300: 99.850 at the east end. Along both long sides a 50 wide, 40 deep rebate holds an
+  L edge angle (the grate seat), its top flush with the slab.
 
 Page 1 plan 1:50, page 2 section A-A across the trench at x = 1500, page 3 section B-B along the
 trench centreline (y = 350). Both sections: 1:50 across, 1:10 up (5x exaggeration).
@@ -26,6 +27,7 @@ PT_MM = 72 / 25.4
 BOT = 99.600
 TRENCH = (300.0, 5700.0, 200.0, 500.0)  # x0, x1, y0, y1
 FLOOR_E, FLOOR_FALL = 99.850, 0.5  # floor at x1, % falling toward x0
+REB_W, REB_D = 50.0, 0.040  # rebate width mm, depth m
 KH, KV = PT_MM / 50, PT_MM / 10  # sections: across, up
 
 
@@ -94,11 +96,13 @@ def _plan(pg):
     poly([P(3000, 0), P(3000, 6000)], w=0.4, close=False)  # the valley / pour line
     x0, x1, y0, y1 = TRENCH
     poly([P(x0, y0), P(x1, y0), P(x1, y1), P(x0, y1)], w=0.5, dashes="[3 2] 0")
+    for y in (y0 - REB_W, y1 + REB_W):  # the backs of the edge angles
+        poly([P(x0, y), P(x1, y)], w=0.7, close=False)
     _title(pg, sh, "SLAB PLAN", "1:50")
     sh.commit()
     _labels(pg, ["6000", "6000", "300", "200", "300", "5400", "1.0%", "0.5%", "0.5%",
                  f"{toc(0, 0):.3f}", f"{toc(3000, 0):.3f}", f"{toc(6000, 6000):.3f}",
-                 f"{floor(x0):.3f}", f"{FLOOR_E:.3f}"])
+                 f"{floor(x0):.3f}", f"{FLOOR_E:.3f}", f"{REB_W:.0f}", f"{REB_D * 1000:.0f}"])
 
 
 def _section(pg, s_of, z_pts, heading):
@@ -118,10 +122,14 @@ def _section_a(pg):
     """Across the trench at x = 1500, south to north: station = y + 500."""
     x = 1500.0
     _x0, _x1, y0, y1 = TRENCH
-    pts = [(0, BOT), (6000, BOT), (6000, toc(x, 6000)), (y1, toc(x, y1)), (y1, floor(x)), (y0, floor(x)),
-           (y0, toc(x, y0)), (0, toc(x, 0))]
+    w = REB_W
+    pts = [(0, BOT), (6000, BOT), (6000, toc(x, 6000)),
+           (y1 + w, toc(x, y1 + w)), (y1 + w, toc(x, y1 + w) - REB_D), (y1, toc(x, y1) - REB_D),  # north rebate
+           (y1, floor(x)), (y0, floor(x)),
+           (y0, toc(x, y0) - REB_D), (y0 - w, toc(x, y0 - w) - REB_D), (y0 - w, toc(x, y0 - w)),  # south rebate
+           (0, toc(x, 0))]
     _section(pg, lambda y: y + 500, pts, "SECTION A-A")
-    _labels(pg, [f"{BOT:.3f}", f"{floor(x):.3f}", f"{toc(x, 0):.3f}"])
+    _labels(pg, [f"{BOT:.3f}", f"{floor(x):.3f}", f"{toc(x, 0):.3f}", f"{toc(x, y0) - REB_D:.3f}"])
 
 
 def _section_b(pg):

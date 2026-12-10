@@ -66,6 +66,11 @@ def setout_points(lift: Lift) -> list[SetoutPoint]:
         kind, obj = _owner(lift, name)
         tol = tolerance_of(lift, obj) if obj is not None else lift.tol_default
         group = (getattr(obj, "group", "") or getattr(obj, "name", "")) if obj is not None else ""
+        if kind == "recess" and name.count(".") >= 1:
+            stem = name.split("+")[0].rsplit(".", 1)[0] if "+" not in name else name.split("+")[0]
+            ang = next((g for g in obj.angles if g.name == stem), None)
+            if ang is not None:  # an edge angle has its own tolerance, along its own edge
+                tol, group = ang.tol or tol, ang.name
         out.append(SetoutPoint(p, N, E, z, code, name, kind, getattr(obj, "name", ""), group, tol))
     return out
 
